@@ -5,6 +5,7 @@ import net.minecraft.client.render.entity.EntityRenderManager;
 import net.minecraft.client.render.entity.EntityRenderer;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.util.Identifier;
 
 import java.lang.reflect.Method;
 import java.util.Map;
@@ -33,10 +34,11 @@ public final class EntityTextureBootstrap {
             Object texture = invokeTextureGetter(entityRenderer, state);
             if (texture == null) continue;
 
-            int glId = EntityGlTextureResolver.resolveGlId(texture);
-            if (glId > 0) {
-                renderer.entityTextureLocs.put(type, texture);
-                renderer.entityGlTexIds.put(type, glId);
+            // Keep the Identifier, not an OpenGL object name. The managed
+            // backend resolves Minecraft's AbstractTexture/GpuTextureView at draw time.
+            if (texture instanceof Identifier identifier) {
+                renderer.entityTextureLocs.put(type, identifier);
+                renderer.entityGlTexIds.remove(type);
                 renderer.entityTexFailed.remove(type);
             }
         }
