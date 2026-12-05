@@ -23,9 +23,9 @@ public abstract class RentitiesRenderTypeFeatureRendererMixin {
             List<?> submits,
             boolean strictlyOrdered,
             CallbackInfo ci) {
-        if ((Object) this instanceof ModelFeatureRenderer
-                && ((RenderTypeFeatureRendererAccessor) (Object) this).helium$getGroupCount() == 0) {
-            RentitiesEntityBatcher.beginFrame();
+        if ((Object) this instanceof ModelFeatureRenderer) {
+            int groupIndex = ((RenderTypeFeatureRendererAccessor) (Object) this).helium$getGroupCount();
+            RentitiesEntityBatcher.beginGroupPreparation(groupIndex, strictlyOrdered);
         }
     }
 
