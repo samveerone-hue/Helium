@@ -58,7 +58,10 @@ public abstract class RentitiesEntityRenderManagerMixin {
 
         try {
             if (!renderer.hasMeshFor(type)) {
-                renderer.getMeshBaker().ensureMeshFor(type);
+                if (renderer.getMeshBaker().ensureMeshFor(type)
+                        == com.helium.rentities.entities.EntityMeshBaker.MeshStatus.READY) {
+                    renderer.refreshGpuMeshes();
+                }
                 return;
             }
 
