@@ -2,6 +2,7 @@ package com.helium.rentities.entities;
 
 import com.helium.HeliumClient;
 import com.helium.config.HeliumConfig;
+import com.helium.mixin.render.ModelPartAccessor;
 import com.helium.rentities.gpu.RentitiesGpuCapabilities;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.IndexType;
@@ -138,7 +139,7 @@ public final class RentitiesEntityBatcher {
                     return false;
                 }
 
-                model.setupAnim(submit.state());
+                ((Model) model).setupAnim(submit.state());
                 ModelPart root = model.root();
                 Topology topology = topologyFor(root);
                 if (topology.nodes.size() == 0) {
@@ -511,7 +512,6 @@ public final class RentitiesEntityBatcher {
         MESHES.clear();
         TOPOLOGIES.clear();
         cachedMeshBytes = 0L;
-        PIPELINES.clear();
         resourceGeneration++;
         closeStreamingBuffers();
         backendHealthy = true;
