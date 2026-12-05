@@ -8,7 +8,6 @@ import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.renderer.rendertype.RenderType;
 
@@ -78,10 +77,9 @@ public final class EntityModelSubmitBridge {
             int tintedColor = number(accessor(submit, "tintedColor")).intValue();
 
             RenderType renderType = (RenderType) renderTypeObject;
-            VertexFormat format = renderType.format();
-            VertexFormat.Mode mode = resolveMode(renderType);
+            Object format = renderType.format();
             uploadArena = new ByteBufferBuilder(64 * 1024);
-            BufferBuilder capture = new BufferBuilder(uploadArena, mode, format);
+            BufferBuilder capture = createCaptureBuilder(uploadArena, format);
             PoseStack poseStack = new PoseStack();
             poseStack.last().set(pose);
 
@@ -122,13 +120,38 @@ public final class EntityModelSubmitBridge {
         }
     }
 
-    private static VertexFormat.Mode resolveMode(RenderType renderType) throws ReflectiveOperationException {
-        Object pipeline = accessor(renderType, "pipeline");
-        Object mode = accessor(pipeline, "getVertexFormatMode");
-        if (mode instanceof VertexFormat.Mode vertexMode) {
-            return vertexMode;
+    /**
+     * Uses the actual BufferBuilder constructor signature from the running
+     * 26.2 mappings. Entity ModelPart geometry is quads; resolve the enum
+     * constant by name so a renamed enum does not become a compile dependency.
+     */
+    private static BufferBuilder createCaptureBuilder(ByteBufferBuilder arena, Object format)
+            throws ReflectiveOperationException {
+        for (java.lang.reflect.Constructor<?> constructor : BufferBuilder.class.getDeclaredConstructors()) {
+            Class<?>[] parameters = constructor.getParameterTypes();
+            if (parameters.length != 3
+                    || !parameters[0].isAssignableFrom(arena.getClass())
+                    || !parameters[2].isInstance(format)
+                    || !parameters[1].isEnum()) {
+                continue;
+            }
+
+            Object quadMode = null;
+            for (Object constant : parameters[1].getEnumConstants()) {
+                if (((Enum<?>) constant).name().equals("QUADS")) {
+                    quadMode = constant;
+                    break;
+                }
+            }
+            if (quadMode == null) {
+                continue;
+            }
+
+            constructor.setAccessible(true);
+            return (BufferBuilder) constructor.newInstance(arena, quadMode, format);
         }
-        throw new IllegalStateException("Render pipeline did not expose a 26.2 vertex mode");
+
+        throw new IllegalStateException("The running BufferBuilder has no compatible QUADS constructor");
     }
 
     private static Object accessor(Object target, String methodName) throws ReflectiveOperationException {
