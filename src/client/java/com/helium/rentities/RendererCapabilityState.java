@@ -2,164 +2,123 @@ package com.helium.rentities;
 
 import com.helium.HeliumClient;
 import com.helium.config.HeliumConfig;
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.fabricmc.loader.api.FabricLoader;
 
-import static org.lwjgl.opengl.GL11C.GL_VERSION;
-import static org.lwjgl.opengl.GL11C.GL_VENDOR;
-import static org.lwjgl.opengl.GL11C.glGetInteger;
-import static org.lwjgl.opengl.GL11C.glGetString;
-import static org.lwjgl.opengl.GL20C.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS;
-import static org.lwjgl.opengl.GL43C.GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS;
-import static org.lwjgl.opengl.GL30C.GL_NUM_EXTENSIONS;
-import static org.lwjgl.opengl.GL30C.GL_EXTENSIONS;
-import static org.lwjgl.opengl.GL30C.glGetStringi;
-
-/** Central capability/health state for Rentities rendering backends. */
+/**
+ * Capability and health state for the managed Rentities renderer.
+ *
+ * This deliberately probes Minecraft's own Blaze3D device instead of requiring
+ * OpenGL entry points or VulkanMod. Vanilla 1.21.11 supplies the OpenGL device;
+ * the same code remains isolated behind this capability object if a later game
+ * version supplies another backend.
+ */
 public final class RendererCapabilityState {
     private static volatile RendererCapabilityState CURRENT;
-    public static RendererCapabilityState current() { return CURRENT; }
+
+    public static RendererCapabilityState current() {
+        return CURRENT;
+    }
+
     public enum RenderPath { GPU_BATCHING, CPU_INSTANCED, VANILLA }
     public enum Feature { GPU_BATCHING, INDIRECT_CULLING, PERSISTENT_MAPPING, CUSTOM_SHADER, MESH_GPU, STATE_CACHE }
 
     private boolean probed;
-    private boolean gl43;
-    private boolean ssbo;
-    private boolean compute;
-    private boolean indirect;
-    private boolean persistentMapping;
-    private boolean customShader;
-    private boolean meshGpu;
+    private boolean deviceAvailable;
     private boolean irisLoaded;
 
     private boolean gpuBatchingHealthy = true;
-    private boolean indirectHealthy = true;
-    private boolean persistentHealthy = true;
     private boolean customShaderHealthy = true;
     private boolean meshHealthy = true;
+    private boolean indirectHealthy;
+    private boolean persistentHealthy;
     private boolean stateCacheHealthy = true;
 
     private String gpuBatchingReason = "ready";
-    private String indirectReason = "ready";
-    private String persistentReason = "ready";
     private String customShaderReason = "ready";
     private String meshReason = "ready";
-    private String stateCacheReason = "ready";
+    private String indirectReason = "not used by the managed 1.21.11 backend";
+    private String persistentReason = "not used by the managed 1.21.11 backend";
+    private String stateCacheReason = "not used by the managed 1.21.11 backend";
 
     public static RendererCapabilityState probe() {
-        RendererCapabilityState s = new RendererCapabilityState();
-        CURRENT = s;
-        s.probed = true;
+        RendererCapabilityState state = new RendererCapabilityState();
+        CURRENT = state;
+        state.probed = true;
         try {
-            String version = glGetString(GL_VERSION);
-            String vendor = glGetString(GL_VENDOR);
-            s.gl43 = isAtLeast43(version);
-            s.ssbo = s.gl43 && glGetInteger(GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS) > 0;
-            s.compute = s.gl43 || hasExtension("GL_ARB_compute_shader");
-            s.indirect = s.gl43 || hasExtension("GL_ARB_multi_draw_indirect");
-            s.persistentMapping = isAtLeast(4, 4, version) || hasExtension("GL_ARB_buffer_storage");
+            state.deviceAvailable = RenderSystem.getDevice() != null;
+            state.irisLoaded = FabricLoader.getInstance().isModLoaded("iris");
 
-            s.irisLoaded = FabricLoader.getInstance().isModLoaded("iris");
-            s.customShader = s.gl43
-                    && glGetInteger(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS) > 0
-                    && !s.irisLoaded;
+            if (!state.deviceAvailable) {
+                state.gpuBatchingHealthy = false;
+                state.meshHealthy = false;
+                state.customShaderHealthy = false;
+                state.gpuBatchingReason = "Minecraft Blaze3D GPU device unavailable";
+                state.meshReason = state.gpuBatchingReason;
+                state.customShaderReason = state.gpuBatchingReason;
+            }
+            if (state.irisLoaded) {
+                state.customShaderHealthy = false;
+                state.customShaderReason = "Iris compatibility has not been validated for the managed Rentities pipeline";
+            }
 
             HeliumClient.LOGGER.info(
-                    "[Rentities] Capabilities: GL={}, vendor={}, SSBO={}, compute={}, indirect={}, persistent={}, iris={}",
-                    version, vendor, s.ssbo, s.compute, s.indirect, s.persistentMapping, s.irisLoaded);
-
-            if (!s.gl43 || !s.ssbo) {
-                s.gpuBatchingHealthy = false;
-                s.gpuBatchingReason = "OpenGL 4.3+ SSBO support unavailable";
-            }
-            if (!s.compute || !s.indirect) {
-                s.indirectHealthy = false;
-                s.indirectReason = "Compute/indirect draw support unavailable";
-            }
-            if (s.irisLoaded) {
-                s.customShader = false;
-                s.customShaderHealthy = false;
-                s.customShaderReason = "Iris detected; custom Rentities shader backend is disabled for compatibility";
-            }
-
-            // The stable Rentities batching backend uses ordinary SSBO uploads, which only
-            // require OpenGL 4.3. Keep the 4.5+ test for optional DSA/persistent-mapping
-            // acceleration instead of incorrectly blocking the baseline renderer.
-            s.meshGpu = s.gl43 && s.ssbo;
-            if (!s.meshGpu) {
-                s.meshHealthy = false;
-                s.meshReason = "OpenGL 4.3+ SSBO support unavailable";
-            }
-        } catch (Throwable t) {
-            s.gpuBatchingHealthy = false;
-            s.indirectHealthy = false;
-            s.customShaderHealthy = false;
-            s.meshHealthy = false;
-            s.gpuBatchingReason = "capability probe failed: " + t.getClass().getSimpleName();
-            s.indirectReason = s.gpuBatchingReason;
-            s.customShaderReason = s.gpuBatchingReason;
-            s.meshReason = s.gpuBatchingReason;
-            HeliumClient.LOGGER.error("[Rentities] Capability probe failed; using safe fallback", t);
+                    "[Rentities] Managed GPU backend: device={}, Iris={}, enabled={}",
+                    state.deviceAvailable, state.irisLoaded,
+                    state.deviceAvailable && !state.irisLoaded);
+        } catch (Throwable failure) {
+            state.deviceAvailable = false;
+            state.gpuBatchingHealthy = false;
+            state.meshHealthy = false;
+            state.customShaderHealthy = false;
+            state.gpuBatchingReason = "Blaze3D capability probe failed: " + failure.getClass().getSimpleName();
+            state.meshReason = state.gpuBatchingReason;
+            state.customShaderReason = state.gpuBatchingReason;
+            HeliumClient.LOGGER.error("[Rentities] Managed GPU capability probe failed; vanilla rendering will be used", failure);
         }
-        return s;
+        return state;
     }
 
-    private static boolean isAtLeast43(String version) {
-        return isAtLeast(4, 3, version);
+    public boolean isProbed() {
+        return probed;
     }
 
-    private static boolean isAtLeast(int requiredMajor, int requiredMinor, String version) {
-        if (version == null || version.isBlank()) return false;
-        try {
-            String token = version.trim().split("\\s+", 2)[0];
-            String[] parts = token.split("\\.", 3);
-            if (parts.length < 2) return false;
-            int major = Integer.parseInt(parts[0].replaceAll("[^0-9]", ""));
-            String minorText = parts[1].replaceAll("[^0-9].*", "");
-            if (minorText.isEmpty()) return false;
-            int minor = Integer.parseInt(minorText);
-            return major > requiredMajor || (major == requiredMajor && minor >= requiredMinor);
-        } catch (RuntimeException ignored) {
-            return false;
-        }
+    public boolean customShaderAllowed() {
+        return deviceAvailable && customShaderHealthy;
     }
 
-    private static boolean hasExtension(String name) {
-        try {
-            int count = glGetInteger(GL_NUM_EXTENSIONS);
-            for (int i = 0; i < count; i++) {
-                if (name.equals(glGetStringi(GL_EXTENSIONS, i))) return true;
-            }
-        } catch (Throwable ignored) {
-        }
+    public boolean meshGpuAllowed() {
+        return deviceAvailable && meshHealthy;
+    }
+
+    public boolean persistentMappingAllowed() {
         return false;
     }
 
-    public boolean isProbed() { return probed; }
-    public boolean customShaderAllowed() { return customShader && customShaderHealthy; }
-    public boolean meshGpuAllowed() { return meshGpu && meshHealthy; }
-    public boolean persistentMappingAllowed() { return persistentMapping && persistentHealthy; }
-    public boolean stateCacheAllowed() { return stateCacheHealthy; }
-
-    public boolean gpuBatchingAllowed(HeliumConfig cfg) {
-        return cfg != null && cfg.entityGpuBatching && gpuBatchingHealthy && customShaderAllowed() && meshGpuAllowed();
+    public boolean stateCacheAllowed() {
+        return stateCacheHealthy;
     }
 
-    public boolean indirectAllowed(HeliumConfig cfg) {
-        return cfg != null && cfg.entityGpuFrustumCulling && indirect && indirectHealthy && gpuBatchingHealthy;
+    public boolean gpuBatchingAllowed(HeliumConfig config) {
+        return config != null && config.entityGpuBatching && deviceAvailable
+                && gpuBatchingHealthy && customShaderAllowed() && meshGpuAllowed();
     }
 
-    public RenderPath choosePath(HeliumConfig cfg) {
-        if (!gpuBatchingAllowed(cfg)) return RenderPath.VANILLA;
-        return RenderPath.GPU_BATCHING;
+    public boolean indirectAllowed(HeliumConfig config) {
+        return false;
+    }
+
+    public RenderPath choosePath(HeliumConfig config) {
+        return gpuBatchingAllowed(config) ? RenderPath.GPU_BATCHING : RenderPath.VANILLA;
     }
 
     public String describe() {
         return "GPU batching=" + status(gpuBatchingHealthy, gpuBatchingReason)
-                + ", indirect=" + status(indirectHealthy && indirect, indirectReason)
-                + ", persistent=" + status(persistentHealthy && persistentMapping, persistentReason)
+                + ", indirect=disabled(" + indirectReason + ")"
+                + ", persistent=disabled(" + persistentReason + ")"
                 + ", shader=" + status(customShaderAllowed(), customShaderReason)
                 + ", mesh=" + status(meshGpuAllowed(), meshReason)
-                + ", stateCache=" + status(stateCacheHealthy, stateCacheReason);
+                + ", stateCache=disabled(" + stateCacheReason + ")";
     }
 
     private static String status(boolean healthy, String reason) {
@@ -167,18 +126,37 @@ public final class RendererCapabilityState {
     }
 
     public void markFailed(Feature feature, Throwable error) {
-        String reason = error == null ? "runtime validation failed" :
-                error.getClass().getSimpleName() + ": " + String.valueOf(error.getMessage());
+        String reason = error == null ? "runtime validation failed"
+                : error.getClass().getSimpleName() + ": " + String.valueOf(error.getMessage());
         switch (feature) {
-            case GPU_BATCHING -> { gpuBatchingHealthy = false; gpuBatchingReason = reason; }
-            case INDIRECT_CULLING -> { indirectHealthy = false; indirectReason = reason; }
-            case PERSISTENT_MAPPING -> { persistentHealthy = false; persistentReason = reason; }
-            case CUSTOM_SHADER -> { customShaderHealthy = false; customShaderReason = reason; }
-            case MESH_GPU -> { meshHealthy = false; meshReason = reason; }
-            case STATE_CACHE -> { stateCacheHealthy = false; stateCacheReason = reason; }
+            case GPU_BATCHING -> {
+                gpuBatchingHealthy = false;
+                gpuBatchingReason = reason;
+            }
+            case INDIRECT_CULLING -> {
+                indirectHealthy = false;
+                indirectReason = reason;
+            }
+            case PERSISTENT_MAPPING -> {
+                persistentHealthy = false;
+                persistentReason = reason;
+            }
+            case CUSTOM_SHADER -> {
+                customShaderHealthy = false;
+                customShaderReason = reason;
+            }
+            case MESH_GPU -> {
+                meshHealthy = false;
+                meshReason = reason;
+            }
+            case STATE_CACHE -> {
+                stateCacheHealthy = false;
+                stateCacheReason = reason;
+            }
         }
         HeliumClient.LOGGER.error("[Rentities] Disabled feature {} for safety: {}", feature, reason, error);
     }
 
-    public void resetTransientHealth() { }
+    public void resetTransientHealth() {
+    }
 }
