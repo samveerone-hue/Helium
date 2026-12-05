@@ -77,6 +77,7 @@ public final class RentitiesEntityBatcher {
     private static final IdentityHashMap<ModelPart, Topology> TOPOLOGIES = new IdentityHashMap<>();
     private static final LinkedHashMap<StructuralKey, Mesh> MESHES = new LinkedHashMap<>(32, 0.75f, true);
     private static final Map<Integer, PreparedGroup> PENDING_GROUPS = new LinkedHashMap<>();
+    private static final Set<Integer> STRICTLY_ORDERED_GROUPS = new java.util.HashSet<>();
 
     private static GpuBuffer boneBuffer;
     private static GpuBuffer instanceBuffer;
@@ -98,7 +99,8 @@ public final class RentitiesEntityBatcher {
      * vanilla, avoiding partial entity loss during preparation.
      */
     public static boolean prepareGroup(int groupIndex, List<ModelFeatureRenderer.Submit<?>> submits) {
-        if (submits == null || submits.size() < 2 || !backendHealthy || !enabledOnVulkan()) {
+        if (STRICTLY_ORDERED_GROUPS.contains(groupIndex)
+                || submits == null || submits.size() < 2 || !backendHealthy || !enabledOnVulkan()) {
             return false;
         }
 
@@ -185,12 +187,21 @@ public final class RentitiesEntityBatcher {
     }
 
     /** Resets indices/queues at the start of each vanilla feature-preparation frame. */
-    public static void beginFrame() {
-        PENDING_GROUPS.clear();
+    public static void beginGroupPreparation(int groupIndex, boolean strictlyOrdered) {
+        if (groupIndex == 0) {
+            PENDING_GROUPS.clear();
+            STRICTLY_ORDERED_GROUPS.clear();
+        }
+        if (strictlyOrdered) {
+            STRICTLY_ORDERED_GROUPS.add(groupIndex);
+        } else {
+            STRICTLY_ORDERED_GROUPS.remove(groupIndex);
+        }
     }
 
     /** Called from RenderTypeFeatureRenderer.executeGroup at the matching index. */
     public static boolean executeGroup(int groupIndex) {
+        STRICTLY_ORDERED_GROUPS.remove(groupIndex);
         PreparedGroup group = PENDING_GROUPS.remove(groupIndex);
         if (group == null) {
             return false;
@@ -350,8 +361,14 @@ public final class RentitiesEntityBatcher {
             return cached;
         }
 
+        if (MESHES.size() >= MAX_MESHES) {
+            return null;
+        }
         MeshCpu cpu = MeshCpu.bake(topology, 1_000_000);
-        if (cpu.vertexData.length == 0 || cpu.indexData.length == 0) {
+        long estimatedBytes = (long) cpu.vertexData.length * Float.BYTES
+                + (long) cpu.indexData.length * Integer.BYTES;
+        if (cpu.vertexData.length == 0 || cpu.indexData.length == 0
+                || estimatedBytes > MAX_MESH_BYTES - cachedMeshBytes) {
             return null;
         }
 
@@ -384,7 +401,6 @@ public final class RentitiesEntityBatcher {
                         cpu.indexData.length, cpu.vertexData.length * Float.BYTES + cpu.indexData.length * Integer.BYTES);
                 MESHES.put(topology.key, mesh);
                 cachedMeshBytes += mesh.byteSize;
-                trimMeshCache();
                 return mesh;
             } catch (Throwable failure) {
                 if (vertexBuffer != null && !vertexBuffer.isClosed()) vertexBuffer.close();
@@ -399,16 +415,6 @@ public final class RentitiesEntityBatcher {
         }
     }
 
-    private static void trimMeshCache() {
-        var iterator = MESHES.entrySet().iterator();
-        while ((MESHES.size() > MAX_MESHES || cachedMeshBytes > MAX_MESH_BYTES) && iterator.hasNext()) {
-            Map.Entry<StructuralKey, Mesh> entry = iterator.next();
-            iterator.remove();
-            Mesh mesh = entry.getValue();
-            cachedMeshBytes -= mesh.byteSize;
-            mesh.close();
-        }
-    }
 
     private static void drawGroup(PreparedGroup group) {
         if (group.models.isEmpty() || boneBuffer == null || instanceBuffer == null) {
@@ -527,6 +533,7 @@ public final class RentitiesEntityBatcher {
 
     public static void clearCaches() {
         PENDING_GROUPS.clear();
+        STRICTLY_ORDERED_GROUPS.clear();
         for (Mesh mesh : MESHES.values()) {
             mesh.close();
         }
