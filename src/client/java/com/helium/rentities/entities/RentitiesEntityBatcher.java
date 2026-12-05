@@ -178,7 +178,7 @@ public final class RentitiesEntityBatcher {
                 return false;
             }
             if (renderType.hasBlending() || renderType.isOutline()
-                    || renderType.format() != DefaultVertexFormat.ENTITY
+                    || !renderType.format().equals(DefaultVertexFormat.ENTITY)
                     || renderType.mode() != VertexFormat.Mode.QUADS) {
                 return false;
             }
@@ -187,7 +187,7 @@ public final class RentitiesEntityBatcher {
                     || !Identifier.withDefaultNamespace("core/entity").equals(base.getFragmentShader())) {
                 return false;
             }
-            if (!base.getSamplers().containsAll(List.of("Sampler0", "Sampler1", "Sampler2"))) {
+            if (!base.getSamplers().contains("Sampler0")) {
                 return false;
             }
             if (!base.getVertexFormat().equals(DefaultVertexFormat.ENTITY)
@@ -196,6 +196,12 @@ public final class RentitiesEntityBatcher {
             }
 
             RenderSetup setup = ((RenderTypeAccessor) renderType).helium$getSetup();
+            Map<String, RenderSetup.TextureAndSampler> boundTextures = setup.getTextures();
+            for (String sampler : base.getSamplers()) {
+                if (!boundTextures.containsKey(sampler)) {
+                    return false;
+                }
+            }
             RenderSetupAccessor accessor = (RenderSetupAccessor) setup;
             if (accessor.helium$getTextureTransform() != TextureTransform.DEFAULT_TEXTURING
                     || accessor.helium$getLayeringTransform() != LayeringTransform.NO_LAYERING) {
@@ -370,6 +376,12 @@ public final class RentitiesEntityBatcher {
             ShaderDefines defines = base.getShaderDefines();
             for (String flag : defines.flags()) {
                 builder.withShaderDefine(flag);
+            }
+            if (!base.getSamplers().contains("Sampler1") && !defines.flags().contains("NO_OVERLAY")) {
+                builder.withShaderDefine("NO_OVERLAY");
+            }
+            if (!base.getSamplers().contains("Sampler2") && !defines.flags().contains("EMISSIVE")) {
+                builder.withShaderDefine("EMISSIVE");
             }
             for (Map.Entry<String, String> define : defines.values().entrySet()) {
                 String value = define.getValue();
