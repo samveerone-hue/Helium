@@ -16,18 +16,13 @@ import java.lang.reflect.Method;
 /**
  * First live Rentities bridge for Minecraft 26.2.
  *
- * The actual 26.2 build no longer exposes the older SubmitNodeStorage.ModelSubmit
- * and MultiBufferSource types. This bridge therefore treats the queued model
- * submit as an opaque record and reads its public record accessors reflectively.
+ * Captures the model after its current animation state is available and submits
+ * the captured mesh through the same RenderType used by vanilla. This keeps the
+ * game's material, shader, textures, uniforms, attachments and active graphics
+ * backend (including Minecraft's Vulkan backend) authoritative.
  *
- * A model is captured only after vanilla has prepared its current animation pose.
- * The resulting mesh is then passed to the original RenderType.draw method, which
- * preserves the game's pipeline, material textures, uniforms, output attachments
- * and active Vulkan backend.
- *
- * This is intentionally a per-submit baseline, not yet the old persistent/
- * instanced Rentities batcher. Translucent materials, outline-only submits,
- * sprite-remapped geometry and crumbling overlays remain on vanilla rendering.
+ * This is a conservative per-submit bridge, not yet the persistent/instanced
+ * Rentities batcher. Unsupported submits always return to vanilla rendering.
  */
 public final class EntityModelSubmitBridge {
     private static final RentitiesGpuDrawBackend GPU = new RentitiesGpuDrawBackend();
@@ -39,7 +34,7 @@ public final class EntityModelSubmitBridge {
     public static boolean tryRender(Object submit, Object renderTypeObject) {
         HeliumConfig config = HeliumClient.getConfig();
         if (config == null || !config.modEnabled || !config.rentitiesGpuSubmission
-                || submit == null || renderTypeObject == null || !GPU.isHealthy()) {
+                || submit == null || !(renderTypeObject instanceof RenderType) || !GPU.isHealthy()) {
             return false;
         }
 
@@ -65,10 +60,8 @@ public final class EntityModelSubmitBridge {
             Object modelObject = accessor(submit, "model");
             Object state = accessor(submit, "state");
             Object poseObject = accessor(submit, "pose");
-            if (!(modelObject instanceof Model<?>)) {
-                return false;
-            }
-            if (!(poseObject instanceof PoseStack.Pose pose)) {
+            if (!(modelObject instanceof Model<?> model)
+                    || !(poseObject instanceof PoseStack.Pose pose)) {
                 return false;
             }
 
@@ -83,23 +76,26 @@ public final class EntityModelSubmitBridge {
             PoseStack poseStack = new PoseStack();
             poseStack.last().set(pose);
 
-            @SuppressWarnings("rawtypes")
-            Model model = (Model) modelObject;
             model.setupAnim(state);
             model.renderToBuffer(poseStack, capture, lightCoords, overlayCoords, tintedColor);
 
             mesh = capture.build();
+            // An empty/unsupported capture is not a successful replacement.
+            // Let vanilla render it rather than silently dropping the model.
             if (mesh == null) {
-                return true;
+                return false;
             }
 
-            return GPU.tryDrawRenderType(renderTypeObject, mesh);
+            return GPU.tryDrawRenderType(renderType, mesh);
         } catch (Throwable failure) {
-            GPU.disable(failure);
+            // Model/state access and mesh capture are compatibility boundaries.
+            // A single unsupported modded model must not disable the renderer
+            // for every other entity. Actual draw failures are handled and
+            // latched by RentitiesGpuDrawBackend.tryDrawRenderType().
             if (!failureLogged) {
                 failureLogged = true;
-                HeliumClient.LOGGER.warn(
-                        "[Rentities] Vulkan model submission disabled after a render failure; vanilla rendering restored",
+                HeliumClient.LOGGER.debug(
+                        "[Rentities] Vulkan model capture was unsupported; using vanilla rendering",
                         failure
                 );
             }
@@ -122,8 +118,7 @@ public final class EntityModelSubmitBridge {
 
     /**
      * Uses the actual BufferBuilder constructor signature from the running
-     * 26.2 mappings. Entity ModelPart geometry is quads; resolve the enum
-     * constant by name so a renamed enum does not become a compile dependency.
+     * 26.2 mappings. Resolve QUADS by name to avoid a direct enum dependency.
      */
     private static BufferBuilder createCaptureBuilder(ByteBufferBuilder arena, Object format)
             throws ReflectiveOperationException {
