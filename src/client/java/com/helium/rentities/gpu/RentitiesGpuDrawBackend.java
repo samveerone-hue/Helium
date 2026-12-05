@@ -8,14 +8,17 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import java.util.Objects;
 
 /**
- * Backend-neutral indexed draw primitive for Rentities.
+ * Backend-neutral indexed instanced draw primitive for Rentities.
  *
- * This uses Minecraft's public RenderPass API, so Minecraft owns the actual
- * OpenGL/Vulkan command submission. It deliberately submits a single instance:
- * 26.2's public VertexFormat currently describes one per-vertex binding and
- * RenderPass.drawIndexed does not expose a firstInstance parameter. True
- * per-instance streams and GPU-driven Rentities batches require a lower-level
- * Vulkan pipeline and are not claimed by this compatibility primitive.
+ * Minecraft 26.2 exposes a single per-vertex buffer binding through its public
+ * VertexFormat API. Rentities instance records therefore travel as a uniform
+ * texel buffer and are fetched in the vertex shader with gl_InstanceID /
+ * gl_InstanceIndex. The mesh remains the ordinary vertex + index stream.
+ *
+ * The supplied RenderPipeline must declare {@code instanceUniformName} as a
+ * TEXEL_BUFFER uniform using RGBA32_FLOAT. The matching shader must use a
+ * samplerBuffer and index it with gl_InstanceID. This works with Minecraft's
+ * OpenGL and Vulkan RenderPass implementations.
  *
  * A failed submission permanently disables this helper instance. The caller
  * must keep or invoke the equivalent vanilla model-rendering path.
@@ -33,18 +36,22 @@ public final class RentitiesGpuDrawBackend {
     }
 
     /**
-     * Submits one indexed mesh through Minecraft's active graphics backend.
+     * Records one indexed draw for {@code instanceCount} entities. Instance
+     * buffer records are expected to start at index zero for this draw.
      *
-     * @return true if a draw was recorded, false if this helper is unavailable
+     * @return true if the draw was recorded; false if the helper is unavailable
      *         or a runtime API call failed
      */
-    public boolean tryDrawIndexed(
+    public boolean tryDrawInstanced(
             RenderPass pass,
             RenderPipeline pipeline,
             GpuBuffer vertexBuffer,
             GpuBuffer indexBuffer,
             VertexFormat.IndexType indexType,
+            GpuBuffer instanceData,
+            String instanceUniformName,
             int indexCount,
+            int instanceCount,
             int firstIndex,
             int baseVertex
     ) {
@@ -58,15 +65,24 @@ public final class RentitiesGpuDrawBackend {
             Objects.requireNonNull(vertexBuffer, "vertexBuffer");
             Objects.requireNonNull(indexBuffer, "indexBuffer");
             Objects.requireNonNull(indexType, "indexType");
+            Objects.requireNonNull(instanceData, "instanceData");
+            Objects.requireNonNull(instanceUniformName, "instanceUniformName");
 
-            if (indexCount <= 0 || firstIndex < 0) {
+            if ((instanceData.usage() & GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER) == 0) {
+                throw new IllegalArgumentException("Rentities instance data must use USAGE_UNIFORM_TEXEL_BUFFER");
+            }
+            if (instanceData.isClosed() || vertexBuffer.isClosed() || indexBuffer.isClosed()) {
+                throw new IllegalStateException("Rentities draw references a closed GPU buffer");
+            }
+            if (indexCount <= 0 || instanceCount <= 0 || firstIndex < 0) {
                 throw new IllegalArgumentException("Invalid Rentities indexed draw parameters");
             }
 
             pass.setPipeline(pipeline);
             pass.setVertexBuffer(0, vertexBuffer);
             pass.setIndexBuffer(indexBuffer, indexType);
-            pass.drawIndexed(baseVertex, firstIndex, indexCount, 1);
+            pass.setUniform(instanceUniformName, instanceData);
+            pass.drawIndexed(baseVertex, firstIndex, indexCount, instanceCount);
             return true;
         } catch (RuntimeException failure) {
             disable(failure);
@@ -78,21 +94,24 @@ public final class RentitiesGpuDrawBackend {
      * Attempts the GPU path and invokes vanilla rendering if it is unavailable
      * or fails. The fallback must be safe to execute in the current render pass.
      */
-    public boolean tryDrawIndexedOrFallback(
+    public boolean tryDrawInstancedOrFallback(
             RenderPass pass,
             RenderPipeline pipeline,
             GpuBuffer vertexBuffer,
             GpuBuffer indexBuffer,
             VertexFormat.IndexType indexType,
+            GpuBuffer instanceData,
+            String instanceUniformName,
             int indexCount,
+            int instanceCount,
             int firstIndex,
             int baseVertex,
             Runnable vanillaFallback
     ) {
         Objects.requireNonNull(vanillaFallback, "vanillaFallback");
-        if (tryDrawIndexed(
-                pass, pipeline, vertexBuffer, indexBuffer, indexType,
-                indexCount, firstIndex, baseVertex
+        if (tryDrawInstanced(
+                pass, pipeline, vertexBuffer, indexBuffer, indexType, instanceData,
+                instanceUniformName, indexCount, instanceCount, firstIndex, baseVertex
         )) {
             return true;
         }

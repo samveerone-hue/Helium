@@ -3,60 +3,56 @@
 ## Target and branch
 
 The work is isolated on `feature/rentities-vulkan`, based on Helium's
-Minecraft 26.2 branch. The 26.2 client includes Mojang's own Vulkan backend.
-Rentities must use the game-owned device and render graph rather than creating
+Minecraft 26.2 branch. Minecraft 26.2 includes Mojang's own Vulkan backend.
+Rentities must use the game-owned device and render graph rather than create
 a second Vulkan instance/device.
 
-## Initial foundation in this branch
+## Backend foundation
 
 - `RentitiesGpuBuffer`: fixed-capacity GPU buffers allocated through the
   active Minecraft device and uploaded through a Minecraft command encoder.
 - `RentitiesGpuCapabilities`: reports the active backend and device details.
-- `RentitiesGpuDrawBackend`: guarded indexed-draw primitive through the
+- `RentitiesInstanceBuffer`: host-updated RGBA32_FLOAT texel-buffer instance
+  records. Each draw batch starts at instance index zero.
+- `RentitiesGpuDrawBackend`: indexed instanced draw submission through the
   active Minecraft render pass, with an explicit vanilla fallback contract.
 - `RentitiesFrustum`: conservative CPU sphere/frustum testing. Invalid
   inputs fail open to avoid incorrectly hiding entities.
 
-These are backend primitives, not yet a completed Rentities renderer. In
-particular, `RentitiesGpuDrawBackend` currently performs a single-instance
-indexed draw; it does not claim to provide true entity instancing.
+The public 26.2 vertex format API exposes one per-vertex stream. The instance
+records therefore use a `TEXEL_BUFFER` shader uniform (`samplerBuffer`), and
+the shader indexes the records using `gl_InstanceID` / `gl_InstanceIndex`.
+This makes the draw instanced while keeping the mesh in the normal vertex and
+index streams. The pipeline must declare the texel uniform using
+`UniformType.TEXEL_BUFFER` and `GpuFormat.RGBA32_FLOAT`.
 
-## Why the full GPU batcher is not wired yet
+## Remaining integration work
 
 The 1.21.11 branch contains the original Rentities implementation, but the
 26.2 branch does not. The two branches also use different Minecraft mappings
 and rendering architectures.
 
-There is a second API limitation: 26.2's public `VertexFormat` compiler
-currently creates one per-vertex Vulkan binding, and public
-`RenderPass.drawIndexed` does not expose `firstInstance`. Therefore the
-original Rentities SSBO/compute/instanced draw path cannot be represented
-faithfully using only the public render-pass API.
-
-A true port needs a deliberately scoped Vulkan-native extension integrated
-with the game-owned Vulkan device, command buffer, render-pass attachments and
-resource lifetimes. It must not create another device or submit outside the
-game's render graph.
-
-## Remaining integration work
-
-1. Add a Vulkan-only bridge to the game-owned Vulkan device and active
-   render-pass command buffer using narrow mixin accessors.
-2. Add Rentities-owned Vulkan instance and mesh buffers with correct VMA
-   allocation, staging, synchronization and destruction.
-3. Add Vulkan descriptor layouts and pipelines for the existing entity shader
-   data, including vertex-rate and instance-rate bindings.
-4. Port entity render-state capture and model-pose extraction to 26.2's
+1. Port entity render-state capture and model-pose extraction to 26.2's
    `EntityRenderState` and feature-render submission flow.
-5. Port mesh baking, entity textures, lightmap, overlays, glint, outlines,
-   equipment, transparency and special poses.
-6. Keep unsupported rigs and all setup/submission failures on vanilla rendering.
-7. Validate identical output and run repeatable OpenGL/Vulkan benchmarks before
-   enabling batching by default.
+2. Port the mesh baker and map its mesh layout to 26.2's `VertexFormat`.
+3. Port the current entity shader's instance ABI to texel-buffer reads,
+   retaining animation, exact poses, lightmap, overlays, glint and equipment.
+4. Build the Rentities render pipeline and texture bindings.
+5. Integrate at a frame-graph/render-pass boundary where the correct
+   color/depth attachments and entity draw ordering are available.
+6. Add frame-slot rotation and GPU-completion tracking for instance, mesh and
+   index buffers.
+7. Keep unsupported rigs and all setup/submission failures on vanilla
+   rendering.
+8. Compare rendered frames on OpenGL and Vulkan and benchmark before enabling
+   the path by default.
 
 ## Correctness rule
 
-A model may be removed from vanilla submission only after a replacement draw
-has been recorded successfully in the same active render pass. Unsupported
-models, missing pipelines, resource errors or Vulkan errors must retain or
-invoke vanilla rendering.
+A model may be removed from vanilla submission only after its replacement
+batch has been prepared and recorded successfully in the same active render
+pass. Unsupported models, missing pipelines, resource errors or Vulkan errors
+must retain or invoke vanilla rendering.
+
+The code in this branch is an initial backend foundation, not yet the
+completed end-to-end entity renderer.
