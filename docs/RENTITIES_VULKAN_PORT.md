@@ -1,56 +1,62 @@
 # Rentities graphics-backend port
 
-## Target
+## Target and branch
 
-This work is being developed on `feature/rentities-vulkan`, based on the repository's
-Minecraft 26.2 branch. Minecraft 26.2 exposes its selected graphics implementation
-through the public Blaze3D GPU API. Rentities should use that API rather than create
-a second Vulkan device or depend on renderer internals.
+The work is isolated on `feature/rentities-vulkan`, based on Helium's
+Minecraft 26.2 branch. The 26.2 client includes Mojang's own Vulkan backend.
+Rentities must use the game-owned device and render graph rather than creating
+a second Vulkan instance/device.
 
-The same code path can therefore run on Minecraft's OpenGL and Vulkan backends.
-The game remains responsible for choosing and initializing the actual device.
+## Initial foundation in this branch
 
-## First backend primitives
+- `RentitiesGpuBuffer`: fixed-capacity GPU buffers allocated through the
+  active Minecraft device and uploaded through a Minecraft command encoder.
+- `RentitiesGpuCapabilities`: reports the active backend and device details.
+- `RentitiesGpuDrawBackend`: guarded indexed-draw primitive through the
+  active Minecraft render pass, with an explicit vanilla fallback contract.
+- `RentitiesFrustum`: conservative CPU sphere/frustum testing. Invalid
+  inputs fail open to avoid incorrectly hiding entities.
 
-The initial port adds:
+These are backend primitives, not yet a completed Rentities renderer. In
+particular, `RentitiesGpuDrawBackend` currently performs a single-instance
+indexed draw; it does not claim to provide true entity instancing.
 
-- `RentitiesGpuBuffer`: fixed-capacity GPU buffers created and uploaded through
-  `RenderSystem.getDevice()` and `CommandEncoder`.
-- `RentitiesGpuDrawBackend`: indexed instanced draw submission through
-  `RenderPass`, with an explicit vanilla fallback contract.
-- `RentitiesFrustum`: conservative CPU sphere/frustum testing. Malformed input
-  fails open rather than incorrectly hiding an entity.
+## Why the full GPU batcher is not wired yet
 
-The buffer abstraction is fixed-capacity on purpose. Replacing a buffer while an
-older submitted frame may still reference it requires explicit in-flight lifetime
-tracking. That must be supplied by the eventual frame/ring-buffer owner rather than
-being hidden inside a convenience resize method.
+The 1.21.11 branch contains the original Rentities implementation, but the
+26.2 branch does not. The two branches also use different Minecraft mappings
+and rendering architectures.
+
+There is a second API limitation: 26.2's public `VertexFormat` compiler
+currently creates one per-vertex Vulkan binding, and public
+`RenderPass.drawIndexed` does not expose `firstInstance`. Therefore the
+original Rentities SSBO/compute/instanced draw path cannot be represented
+faithfully using only the public render-pass API.
+
+A true port needs a deliberately scoped Vulkan-native extension integrated
+with the game-owned Vulkan device, command buffer, render-pass attachments and
+resource lifetimes. It must not create another device or submit outside the
+game's render graph.
 
 ## Remaining integration work
 
-The 1.21.11 branch contains the original Rentities implementation, but the 26.2
-branch does not. The two branches also use different Minecraft mappings and render
-architectures. These primitives are the backend foundation; they do not yet replace
-Minecraft's entity model submission or activate Rentities in-game.
-
-The next porting steps are:
-
-1. Port entity render-state capture and model-pose extraction to the 26.2
-   `EntityRenderState` / `ModelFeatureRenderer` flow.
-2. Port the mesh baker to the 26.2 `ModelPart` and dynamic `VertexFormat` APIs.
-3. Build compatible vertex/instance formats and render pipelines with the
-   current Minecraft shader system.
-4. Integrate at a render-pass boundary where the correct color/depth attachments,
-   lightmap, overlay and texture bindings are available.
-5. Keep unsupported rigs, translucency, outlines, hurt flash, equipment and
-   special render states on the original vanilla submission path.
-6. Add a real frame-slot/fence owner, then enable indirect drawing where the
-   active device advertises support.
-7. Run visual comparisons and builds on both OpenGL and Vulkan before enabling
-   the feature by default.
+1. Add a Vulkan-only bridge to the game-owned Vulkan device and active
+   render-pass command buffer using narrow mixin accessors.
+2. Add Rentities-owned Vulkan instance and mesh buffers with correct VMA
+   allocation, staging, synchronization and destruction.
+3. Add Vulkan descriptor layouts and pipelines for the existing entity shader
+   data, including vertex-rate and instance-rate bindings.
+4. Port entity render-state capture and model-pose extraction to 26.2's
+   `EntityRenderState` and feature-render submission flow.
+5. Port mesh baking, entity textures, lightmap, overlays, glint, outlines,
+   equipment, transparency and special poses.
+6. Keep unsupported rigs and all setup/submission failures on vanilla rendering.
+7. Validate identical output and run repeatable OpenGL/Vulkan benchmarks before
+   enabling batching by default.
 
 ## Correctness rule
 
-A model may be removed from vanilla submission only after the replacement batch
-has been successfully prepared and submitted. Any unsupported model, unavailable
-pipeline, resource failure or draw failure must retain or invoke vanilla rendering.
+A model may be removed from vanilla submission only after a replacement draw
+has been recorded successfully in the same active render pass. Unsupported
+models, missing pipelines, resource errors or Vulkan errors must retain or
+invoke vanilla rendering.

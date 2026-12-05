@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - 26.2
+      - feature/rentities-vulkan
 
 jobs:
   build:
