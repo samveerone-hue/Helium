@@ -161,6 +161,7 @@ public class EntityBatchRenderer {
     private boolean lightMapResolveFailed = false;
 
     private final EntityMeshBaker meshBaker;
+    private final EntityGpuApiRenderer gpuApiRenderer;
     private final com.helium.rentities.EntityErrorRenderer errorRenderer;
 
     // Entity type -> texture ResourceLocation; GL ids cached separately in entityGlTexIds
@@ -173,45 +174,16 @@ public class EntityBatchRenderer {
         this.asyncPreparation = new AsyncRenderPreparation();
         this.asyncVisibility = new AsyncVisibilityManager();
         this.meshBaker = new EntityMeshBaker();
-        this.errorRenderer = new com.helium.rentities.EntityErrorRenderer();
+        this.meshBaker.setManagedGpuApiMode(true);
+        this.gpuApiRenderer = new EntityGpuApiRenderer();
+        this.errorRenderer = null;
 
-        // Prefer persistent mapping, but retain a standard SSBO upload backend so GPU
-        // batching can survive on drivers that expose the required GL 4.3 path without
-        // reliable persistent mapping. The backend is isolated from entity extraction.
-        /*
-         * Stable batching baseline:
-         *
-         * The original working Rentities path used an explicitly uploaded SSBO each
-         * frame. Keep that contract as the default. Persistent/coherent mapping is
-         * retained as an experimental backend, but it must not sit on the critical
-         * visibility path until it has been proven against Sodium/Helium/Catalyst.
-         */
-        InstanceBufferBackend selected;
-        try {
-            selected = new StandardInstanceBufferBackend(EntityInstance.SSBO_SIZE, NUM_BUFFERS);
-        } catch (Throwable standardError) {
-            HeliumClient.LOGGER.warn("[Rentities] standard SSBO backend failed: {}", standardError.toString());
-            throw standardError;
-        }
-        this.instanceBuffer = selected;
-        if (isDebugLogging()) {
-            HeliumClient.LOGGER.info(
-                    "[Rentities] GPU batching SSBO backend: {}",
-                    selected.getClass().getSimpleName());
-        }
-        EntityCullingPipeline culling = null;
-        HeliumConfig config = HeliumClient.getConfig();
-        if (RendererCapabilityState.current() != null && RendererCapabilityState.current().indirectAllowed(config)) {
-            try {
-                culling = new EntityCullingPipeline(NUM_BUFFERS, EntityInstance.MAX_INSTANCES);
-            } catch (Throwable t) {
-                HeliumClient.LOGGER.warn("[Rentities] indirect culling disabled after runtime failure: {}", t.toString());
-            }
-        }
-        this.cullPipeline = culling;
-
+        // 1.21.11 has no vanilla Vulkan backend. Use Blaze3D-managed GPU
+        // buffers, texture-buffer uniforms, pipelines and render passes; this
+        // works on a normal installation and does not depend on VulkanMod.
+        this.instanceBuffer = null;
+        this.cullPipeline = null;
         extractionBuffer = MemoryUtil.nmemAlloc(EntityInstance.SSBO_SIZE);
-        compileShader();
     }
 
     public static boolean queueEntityStateDirect(Object state, double x, double y, double z,
@@ -297,17 +269,15 @@ public class EntityBatchRenderer {
         INSTANCE.meshBaker.bake();
         }
 
-        /*
-         * EntityMeshBaker collects one pivot vec4 for every
-         * (entityTypeIndex, boneIndex) pair while baking. This works
-         * both for a fresh bake and for meshes loaded from the cache.
-         *
-         * The resulting SSBO is bound at binding 13 during the entity pass.
-         */
-        INSTANCE.meshBaker.uploadPivotSSBO();
-
         INSTANCE.meshBaker.ensureTexturesBootstrapped();
-        INSTANCE.passPrepared = true;
+        INSTANCE.passPrepared = INSTANCE.gpuApiRenderer.prepare(INSTANCE.meshBaker);
+        if (!INSTANCE.passPrepared) {
+            RendererCapabilityState capabilities = RendererCapabilityState.current();
+            if (capabilities != null) {
+                capabilities.markFailed(RendererCapabilityState.Feature.GPU_BATCHING,
+                        new IllegalStateException("Minecraft-managed Rentities pipeline or mesh upload is unavailable"));
+            }
+        }
     }
     
     public static void flushBatch() {
@@ -324,238 +294,45 @@ public class EntityBatchRenderer {
     }
 
     private void doFlush() {
-        HeliumConfig config = HeliumClient.getConfig();
-        boolean retryingPendingBatch = pendingBatchCount > 0;
         int rawCount = batchQueue.takeCount();
-        int count = retryingPendingBatch ? pendingBatchCount : batchQueue.compact(rawCount, extractionBuffer);
+        int count = batchQueue.compact(rawCount, extractionBuffer);
         lastBatchCount = count;
         batchQueue.clearReservations();
         if (count == 0) return;
 
-        // Sort by entity type for contiguous SSBO blocks
-        if (!retryingPendingBatch) batchQueue.sortByEntityType(count);
-
-        // Advance the ring and wait for the GPU to finish with the slot we are about to
-        // overwrite.
-        currentBufferIdx = (currentBufferIdx + 1) % NUM_BUFFERS;
-        int bufIdx = currentBufferIdx;
-        GpuFenceRing.WaitResult waitResult = fenceRing.waitFor(bufIdx);
-        if (waitResult == GpuFenceRing.WaitResult.TIMEOUT) {
-            pendingBatchCount = count;
-            return;
-        }
-        if (waitResult == GpuFenceRing.WaitResult.FAILED) {
-            batchingDisabled = true;
-            pendingBatchCount = 0;
-            batchQueue.clearReferences(count);
-            HeliumClient.LOGGER.error("[Rentities] GPU fence failed; entity batching disabled and vanilla rendering restored");
-            return;
-        }
-        pendingBatchCount = 0;
-
-        if (storedViewProjection == null || entityShader == null || meshBaker.getVaoId() == 0) {
-            if (isDebugLogging()) {
-                HeliumClient.LOGGER.warn("[Rentities] Batch flush aborted: render resources not ready");
-            }
-            batchQueue.clearReferences(count);
-            return;
-        }
-
-        // Sorted-order copy straight into the mapped slot. The contiguous run index is
-        // also written into the existing texture-layer slot so the culling shader can
-        // address its DrawGroup directly without a per-instance binary search.
-        long slotAddr = instanceBuffer.addrOf(bufIdx);
-        EntityType<?> previousType = null;
-        int groupIndex = -1;
-        var meshInfoMap = meshBaker.getMeshInfoMap();
-        for (int i = 0; i < count; i++) {
-            int originalIdx = queuedOriginalIndices[i];
-            EntityType<?> currentType = extractionTypes[originalIdx];
-            if (currentType != previousType) {
-                previousType = currentType;
-                if (currentType != null && meshInfoMap.containsKey(currentType)) {
-                    groupIndex++;
-                }
-            }
-            long dst = slotAddr + (long)i * EntityInstance.STRIDE;
-            MemoryUtil.memCopy(
-                    extractionBuffer + (long)originalIdx * EntityInstance.STRIDE,
-                    dst,
-                    EntityInstance.STRIDE);
-            MemoryUtil.memPutInt(
-                    dst + EntityInstance.OFFSET_GROUP_INDEX,
-                    (currentType != null && meshInfoMap.containsKey(currentType))
-                            ? groupIndex : -1);
-        }
-
-        instanceBuffer.upload(bufIdx, (long) count * EntityInstance.STRIDE);
-        GpuSync.afterCpuUploadBeforeShaderRead();
-
-        stateGuard.capture();
-        stateCache.reset();
-        // GlStateGuard restores external GL state independently of this cache.
-        // Never carry a texture binding assumption across render passes.
-        lastBoundGlTexId = 0;
+        // Instance records are sorted only after extraction is complete so one
+        // indexed mesh draw can cover all entities of the same type.
+        batchQueue.sortByEntityType(count);
         try {
-            // Bind shader and upload uniforms. Cache is only valid inside this guarded pass.
-            stateCache.useProgram(entityShader.id);
-            float[] vp = vpFloats;
-            if (storedViewProjection != null) storedViewProjection.get(vp);
-            glUniformMatrix4fv(uViewProjection, false, vp);
-            
-            MinecraftClient mc = MinecraftClient.getInstance();
-            float partialTick = mc.getRenderTickCounter().getTickProgress(true);
-            float gameTime = mc.world != null
-                    ? (float)(mc.world.getTime() % 100000L) + partialTick
-                    : partialTick;
-            glUniform1f(uGameTime, gameTime);
-            if (uSlimeOverlay >= 0) glUniform1i(uSlimeOverlay, 0);
-            if (uCameraPos >= 0) {
-                var cam = mc.gameRenderer.getCamera().getCameraPos();
-                glUniform3f(uCameraPos, (float) cam.x, (float) cam.y, (float) cam.z);
+            if (storedViewProjection == null || !passPrepared || !gpuApiRenderer.isHealthy()) {
+                throw new IllegalStateException("Rentities managed GPU resources are not ready");
             }
-
-            boolean lightMapBound = false;
-            if (uLightMap >= 0 && uHasLightMap >= 0 && !lightMapResolveFailed) {
-                try {
-                    int lightTexId = EntityGlTextureResolver.resolveLightMapGlId(mc.gameRenderer.getLightmapTextureManager());
-                    if (lightTexId > 0 && glIsTexture(lightTexId)) {
-                        glActiveTexture(org.lwjgl.opengl.GL13C.GL_TEXTURE1);
-                        glBindTexture(GL_TEXTURE_2D, lightTexId);
-                        glActiveTexture(GL_TEXTURE0);
-                        glUniform1i(uLightMap, 1);
-                        lightMapBound = true;
-                    }
-                } catch (Throwable t) {
-                    // Mapping/API mismatch on some other MC version — don't retry every
-                    // frame, just fall back to the flat brightness approximation.
-                    lightMapResolveFailed = true;
-                    HeliumClient.LOGGER.warn(
-                            "[Rentities] Could not bind vanilla light texture, falling back "
-                                    + "to approximate entity lighting", t);
-                }
+            boolean rendered = gpuApiRenderer.draw(
+                    extractionBuffer,
+                    count,
+                    queuedOriginalIndices,
+                    queuedTypes,
+                    storedViewProjection,
+                    entityTextureLocs,
+                    HeliumClient.getConfig() != null && HeliumClient.getConfig().rentitiesEntityBatchingDebugSolid);
+            if (!rendered) {
+                throw new IllegalStateException("Rentities managed GPU submission was rejected");
             }
-            if (uHasLightMap >= 0) glUniform1i(uHasLightMap, lightMapBound ? 1 : 0);
-
-            // Bind SSBOs
-        glBindBufferRange(
-                GL_SHADER_STORAGE_BUFFER,
-                SSBO_BINDING,
-                instanceBuffer.id(),
-                instanceBuffer.offsetOf(bufIdx),
-                instanceBuffer.slotSize());
-
-        /*
-         * Static per-entity-type/per-bone pivot table.
-         *
-         * Layout:
-         *   pivotIndex = entityTypeIndex * EntityMeshBaker.MAX_BONES + boneIndex
-         *   vec4       = (x, y, z, padding)
-         *
-         * The vertex shader reads this at binding 13.
-         */
-        int pivotSSBO = meshBaker.getPivotSSBOId();
-        if (pivotSSBO != 0) {
-            glBindBufferBase(
-                    GL_SHADER_STORAGE_BUFFER,
-                    PIVOT_SSBO_BINDING,
-                    pivotSSBO);
-        } else if (isDebugLogging()) {
-            HeliumClient.LOGGER.warn(
-                    "Entity pivot SSBO is not available; using zero pivots");
-        }
-
-            if (config != null && config.rentitiesEntityBatchingDebug && count > 0 && (System.currentTimeMillis() % 2000 < 50)) {
-                 float px = MemoryUtil.memGetFloat(slotAddr + EntityInstance.OFFSET_POSITION_X);
-                 float py = MemoryUtil.memGetFloat(slotAddr + EntityInstance.OFFSET_POSITION_Y);
-                 float pz = MemoryUtil.memGetFloat(slotAddr + EntityInstance.OFFSET_POSITION_Z);
-             
-                 float w = vp[3]*px + vp[7]*py + vp[11]*pz + vp[15];
-                 float z = vp[2]*px + vp[6]*py + vp[10]*pz + vp[14];
-             
-                 HeliumClient.LOGGER.info("FLUSH: count={}, pos=({},{},{}), w_calc={}, z_calc={}, matrix=[{},{},{},{}; {},{},{},{}; {},{},{},{}; {},{},{},{}], VAO={}", 
-                     count, px, py, pz, w, z,
-                     vp[0], vp[1], vp[2], vp[3],
-                     vp[4], vp[5], vp[6], vp[7],
-                     vp[8], vp[9], vp[10], vp[11],
-                     vp[12], vp[13], vp[14], vp[15],
-                     meshBaker.getVaoId());
+        } catch (Throwable failure) {
+            passPrepared = false;
+            RendererCapabilityState capabilities = RendererCapabilityState.current();
+            if (capabilities != null) {
+                capabilities.markFailed(RendererCapabilityState.Feature.GPU_BATCHING, failure);
             }
-
-            // Bind VAO and draw
-            int vaoId = meshBaker.getVaoId();
-            if (vaoId != 0) {
-                stateCache.bindVertexArray(vaoId);
-            
-                // Ensure correct GL state for entity rendering
-                stateCache.depthTest(true);
-                stateCache.depthFunc(GL_LEQUAL);
-                glDepthMask(true);
-                stateCache.cullFace(false);
-                stateCache.scissor(false);
-                stateCache.stencil(false);
-                stateCache.blend(true);
-                stateCache.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            
-                if (config != null && config.rentitiesEntityBatchingDebugSolid) {
-                    stateCache.blend(false);
-                }
-
-                glColorMask(true, true, true, true);
-
-    
-                /*
-                 * Keep GPU entity batching on the proven instanced-draw path by default.
-                 * Ordinary mobs are the primary Rentities batch path; players are not
-                 * registered here and therefore do not enter this branch. The indirect
-                 * compute/culling backend remains available as an explicit opt-in
-                 * optimization, but it cannot make a valid batch disappear.
-                 */
-                RendererBackendManager.Backend backend = selectRenderBackend();
-                boolean indirect = backend == RendererBackendManager.Backend.GPU_INDIRECT
-                        && cullPipeline != null && cullPipeline.isAvailable()
-                        && storedViewProjection != null;
-                if (indirect) {
-                    try {
-                        indirect = renderIndirect(count, bufIdx);
-                    } catch (Throwable t) {
-                        indirect = false;
-                        HeliumClient.LOGGER.warn("[Rentities] indirect culling disabled after runtime failure: {}", t.toString());
-                    }
-                }
-                if (!indirect) {
-                    stateCache.useProgram(entityShader.id);
-                    glUniform1i(uIndirect, 0);
-                    renderBySortedEntityType(count);
-                }
-
-                if (!fenceRing.signal(bufIdx)) {
-                    batchingDisabled = true;
-                    HeliumClient.LOGGER.error("[Rentities] failed to create GPU fence; entity batching disabled");
-                }
-
-                if (isDebugLogging()) {
-                    int err = glGetError();
-                    if (err != 0) {
-                        HeliumClient.LOGGER.error("GL ERROR during entity draw: 0x{}", Integer.toHexString(err));
-                    }
-                }
-            } else {
-                if (isDebugLogging()) HeliumClient.LOGGER.warn("FLUSH: meshBaker VAO is 0, skipping draw");
-            }
-
-            errorRenderer.flush(vp, gameTime);
+            HeliumClient.LOGGER.warn("[Rentities] Managed GPU draw failed; later entity groups will use vanilla", failure);
         } finally {
-            stateGuard.restore();
-            GLStateCache.reset();
+            batchQueue.clearReferences(count);
         }
-
-        // Clear queued references
-        batchQueue.clearReferences(count);
     }
 
     public static void queueErrorEntity(double x, double y, double z) {
-        if (INSTANCE != null) INSTANCE.errorRenderer.queueError(x, y, z);
+        // Error geometry is deliberately left to vanilla until it has a managed
+        // Blaze3D implementation; do not instantiate the legacy OpenGL error renderer.
     }
 
     private static final int MAX_DRAW_GROUPS = 256;
@@ -974,24 +751,19 @@ public class EntityBatchRenderer {
     }
 
     public boolean canBatchEntity(EntityType<?> type) {
-        if (type == null || !passPrepared || storedViewProjection == null || entityShader == null
-                || uViewProjection < 0 || uEntityTextures < 0) return false;
-        if (meshBaker.getVaoId() == 0) return false;
+        if (type == null || !passPrepared || storedViewProjection == null) return false;
         RendererCapabilityState capabilities = RendererCapabilityState.current();
         HeliumConfig config = HeliumClient.getConfig();
         if (config == null || capabilities == null
                 || capabilities.choosePath(config) == RendererCapabilityState.RenderPath.VANILLA) return false;
         if (!meshBaker.getMeshInfoMap().containsKey(type) || entityTexFailed.contains(type)) return false;
+        return gpuApiRenderer.canDraw(type, entityTextureLocs);
+    }
 
-        Integer glId = entityGlTexIds.get(type);
-        if (glId != null && glId > 0 && glIsTexture(glId)) return true;
-
-        Object loc = entityTextureLocs.get(type);
-        if (loc == null) return false;
-        int resolved = EntityGlTextureResolver.resolveGlId(loc);
-        if (resolved <= 0 || !glIsTexture(resolved)) return false;
-        entityGlTexIds.put(type, resolved);
-        return true;
+    public void refreshGpuMeshes() {
+        if (gpuApiRenderer != null) {
+            passPrepared = gpuApiRenderer.prepare(meshBaker);
+        }
     }
 
     public boolean hasMeshFor(EntityType<?> type) {
@@ -1003,21 +775,22 @@ public class EntityBatchRenderer {
     }
 
     public void reloadShaders() {
-        if (entityShader != null) entityShader.delete();
-        compileShader();
+        gpuApiRenderer.reload();
+        if (passPrepared) gpuApiRenderer.prepare(meshBaker);
     }
 
     public void delete() {
         asyncPreparation.shutdown();
         asyncVisibility.shutdown();
         EntityGlTextureResolver.invalidateCache();
+        gpuApiRenderer.close();
         if (entityShader != null) entityShader.delete();
         fenceRing.deleteAll();
-        instanceBuffer.delete();
+        if (instanceBuffer != null) instanceBuffer.delete();
         if (cullPipeline != null) cullPipeline.delete();
         if (extractionBuffer != 0) MemoryUtil.nmemFree(extractionBuffer);
         meshBaker.delete();
-        errorRenderer.delete();
+        if (errorRenderer != null) errorRenderer.delete();
         INSTANCE = null;
     }
 }
