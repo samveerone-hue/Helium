@@ -389,7 +389,9 @@ public final class RentitiesEntityBatcher {
             } catch (Throwable failure) {
                 if (vertexBuffer != null && !vertexBuffer.isClosed()) vertexBuffer.close();
                 if (indexBuffer != null && !indexBuffer.isClosed()) indexBuffer.close();
-                throw failure;
+                if (failure instanceof RuntimeException runtimeFailure) throw runtimeFailure;
+                if (failure instanceof Error error) throw error;
+                throw new IllegalStateException("Could not upload Rentities mesh buffers", failure);
             }
         } finally {
             MemoryUtil.memFree(vertices);
