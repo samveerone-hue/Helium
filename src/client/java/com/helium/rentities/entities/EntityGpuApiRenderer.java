@@ -62,7 +62,6 @@ public final class EntityGpuApiRenderer implements AutoCloseable {
     private MappableRingBuffer instanceRing;
     private MappableRingBuffer paramsRing;
     private final Map<EntityType<?>, EntityMeshBaker.MeshInfo> meshes = new LinkedHashMap<>();
-    private long instanceBytes;
     private long pivotBytes;
     private boolean healthy = true;
     private boolean loggedFailure;
@@ -227,8 +226,7 @@ public final class EntityGpuApiRenderer implements AutoCloseable {
                     () -> "Helium Rentities instance texel data",
                     GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER | GpuBuffer.USAGE_MAP_WRITE,
                     Math.toIntExact(EntityInstance.SSBO_SIZE));
-            instanceBytes = EntityInstance.SSBO_SIZE;
-        }
+            }
         if (paramsRing == null) {
             paramsRing = new MappableRingBuffer(
                     () -> "Helium Rentities per-draw uniforms",
@@ -420,7 +418,6 @@ public final class EntityGpuApiRenderer implements AutoCloseable {
         paramsRing = null;
         pipeline = null;
         meshes.clear();
-        instanceBytes = 0L;
         pivotBytes = 0L;
     }
 
