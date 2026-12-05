@@ -100,7 +100,8 @@
     "render.ModelPartAccessor",
     "render.RenderTypeFeatureRendererAccessor",
     "render.RentitiesRenderTypeFeatureRendererMixin",
-    "render.RentitiesModelFeatureRendererMixin"
+    "render.RentitiesModelFeatureRendererMixin",
+    "render.RentitiesCleanupMixin"
   ],
   "injectors": {
     "defaultRequire": 0
