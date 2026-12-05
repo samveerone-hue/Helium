@@ -97,6 +97,9 @@
     "particle.ParticleLifecycleMixin",
     "crafting.StonecutterScreenCraftingMixin",
     "render.HeliumSectionRenderDispatcherMixin",
+    "render.ModelPartAccessor",
+    "render.RenderTypeFeatureRendererAccessor",
+    "render.RentitiesRenderTypeFeatureRendererMixin",
     "render.RentitiesModelFeatureRendererMixin"
   ],
   "injectors": {
