@@ -98,9 +98,6 @@
     "render.EntityBatchRendererHealthMixin",
     "render.EntityBatchRendererInvoker",
     "render.OrderedRenderCommandQueueImplMixin",
-    "render.EquipmentRendererMixin",
-    "render.EntityBatchRendererEquipmentMixin",
-    "render.RentitiesEquipmentItemQueueMixin",
     "render.EntityMeshBakerBoneAliasMixin"
   ],
   "injectors": {
