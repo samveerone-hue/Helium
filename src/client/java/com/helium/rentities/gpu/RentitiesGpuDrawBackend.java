@@ -3,7 +3,7 @@ package com.helium.rentities.gpu;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderPass;
-import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.IndexType;
 
 import java.util.Objects;
 
@@ -47,7 +47,7 @@ public final class RentitiesGpuDrawBackend {
             RenderPipeline pipeline,
             GpuBuffer vertexBuffer,
             GpuBuffer indexBuffer,
-            VertexFormat.IndexType indexType,
+            IndexType indexType,
             GpuBuffer instanceData,
             String instanceUniformName,
             int indexCount,
@@ -79,10 +79,10 @@ public final class RentitiesGpuDrawBackend {
             }
 
             pass.setPipeline(pipeline);
-            pass.setVertexBuffer(0, vertexBuffer);
+            pass.setVertexBuffer(0, vertexBuffer.slice());
             pass.setIndexBuffer(indexBuffer, indexType);
             pass.setUniform(instanceUniformName, instanceData);
-            pass.drawIndexed(baseVertex, firstIndex, indexCount, instanceCount);
+            pass.drawIndexed(baseVertex, firstIndex, indexCount, instanceCount, 0);
             return true;
         } catch (RuntimeException failure) {
             disable(failure);
@@ -99,7 +99,7 @@ public final class RentitiesGpuDrawBackend {
             RenderPipeline pipeline,
             GpuBuffer vertexBuffer,
             GpuBuffer indexBuffer,
-            VertexFormat.IndexType indexType,
+            IndexType indexType,
             GpuBuffer instanceData,
             String instanceUniformName,
             int indexCount,
