@@ -15,6 +15,21 @@ import java.util.List;
 @Mixin(RenderTypeFeatureRenderer.class)
 public abstract class RentitiesRenderTypeFeatureRendererMixin {
     @Inject(
+            method = "prepareGroup(Lnet/minecraft/client/renderer/feature/FeatureFrameContext;Ljava/util/List;Z)V",
+            at = @At("HEAD"),
+            require = 0)
+    private void helium$beginRentitiesFrameGroup(
+            FeatureFrameContext context,
+            List<?> submits,
+            boolean strictlyOrdered,
+            CallbackInfo ci) {
+        if ((Object) this instanceof ModelFeatureRenderer
+                && ((RenderTypeFeatureRendererAccessor) (Object) this).helium$getGroupCount() == 0) {
+            RentitiesEntityBatcher.beginFrame();
+        }
+    }
+
+    @Inject(
             method = "executeGroup(Lnet/minecraft/client/renderer/feature/FeatureFrameContext;ILjava/util/List;Z)V",
             at = @At("HEAD"),
             cancellable = true,
