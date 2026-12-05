@@ -1,7 +1,6 @@
 package com.helium.rentities.gpu;
 
 import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.systems.CommandEncoder;
 import com.mojang.blaze3d.systems.RenderSystem;
 
 import java.nio.ByteBuffer;
@@ -83,8 +82,7 @@ public final class RentitiesInstanceBuffer implements AutoCloseable {
             throw new IllegalArgumentException("floatCount must contain whole instance records");
         }
 
-        CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
-        try (GpuBuffer.MappedView mapped = encoder.mapBuffer(buffer, false, true)) {
+        try (var mapped = buffer.slice().map(false, true)) {
             ByteBuffer bytes = mapped.data().order(ByteOrder.nativeOrder());
             FloatBuffer floats = bytes.asFloatBuffer();
             floats.put(records, 0, floatCount);
