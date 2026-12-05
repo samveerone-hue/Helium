@@ -14,9 +14,11 @@ to sessions where Minecraft reports the active backend as Vulkan.
 
 - Hooks the real 26.2 `ModelFeatureRenderer.buildGroup` preparation and the
   matching `RenderTypeFeatureRenderer.executeGroup` execution boundary.
-- Preflights a complete model group before suppressing vanilla. Groups are
-  replaced only if every submit uses the same supported `RenderType`, has no
-  sprite/decal wrapper, and passes the model/pipeline/resource checks.
+- Lets vanilla build the group's staged geometry first, then preflights a
+  complete homogeneous group for the Rentities replacement. Only groups whose
+  every submit uses the same supported `RenderType`, has no sprite/decal
+  wrapper, and passes the model/pipeline/resource checks are queued for GPU
+  drawing.
 - Bakes the immutable `ModelPart` hierarchy into cached indexed geometry.
   The 36-byte vertex layout stores position, normal, UV and owning bone index.
 - Keeps vanilla `Model.setupAnim` on the render thread, then extracts the
