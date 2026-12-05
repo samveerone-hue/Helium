@@ -36,6 +36,48 @@ public final class RentitiesGpuDrawBackend {
     }
 
     /**
+     * Records one ordinary indexed draw through the active Minecraft GPU backend.
+     * This is used by the first Rentities entity-submission slice while the mesh
+     * is still baked at the current animated pose on the CPU.
+     */
+    public boolean tryDrawIndexed(
+            RenderPass pass,
+            RenderPipeline pipeline,
+            GpuBuffer vertexBuffer,
+            GpuBuffer indexBuffer,
+            IndexType indexType,
+            int indexCount
+    ) {
+        if (!healthy) {
+            return false;
+        }
+
+        try {
+            Objects.requireNonNull(pass, "pass");
+            Objects.requireNonNull(pipeline, "pipeline");
+            Objects.requireNonNull(vertexBuffer, "vertexBuffer");
+            Objects.requireNonNull(indexBuffer, "indexBuffer");
+            Objects.requireNonNull(indexType, "indexType");
+
+            if (vertexBuffer.isClosed() || indexBuffer.isClosed()) {
+                throw new IllegalStateException("Rentities draw references a closed GPU buffer");
+            }
+            if (indexCount <= 0) {
+                throw new IllegalArgumentException("Rentities indexed draw must contain indices");
+            }
+
+            pass.setPipeline(pipeline);
+            pass.setVertexBuffer(0, vertexBuffer.slice());
+            pass.setIndexBuffer(indexBuffer, indexType);
+            pass.drawIndexed(indexCount, 1, 0, 0, 0);
+            return true;
+        } catch (RuntimeException failure) {
+            disable(failure);
+            return false;
+        }
+    }
+
+    /**
      * Records one indexed draw for {@code instanceCount} entities. Instance
      * buffer records are expected to start at index zero for this draw.
      *

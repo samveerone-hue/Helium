@@ -14,8 +14,13 @@ a second Vulkan instance/device.
 - `RentitiesGpuCapabilities`: reports the active backend and device details.
 - `RentitiesInstanceBuffer`: host-updated RGBA32_FLOAT texel-buffer instance
   records. Each draw batch starts at instance index zero.
-- `RentitiesGpuDrawBackend`: indexed instanced draw submission through the
-  active Minecraft render pass, with an explicit vanilla fallback contract.
+- `RentitiesGpuDrawBackend`: indexed and indexed-instanced draw submission
+  through the active Minecraft render pass, with a vanilla fallback contract.
+- `EntityModelSubmitBridge`: opt-in Vulkan submission hook in 26.2's
+  `ModelFeatureRenderer`. It captures the already animated model vertices and
+  draws them with the original render pipeline, texture bindings, lightmap,
+  overlay and transform uniforms. Translucent, outlined, sprite-wrapped and
+  crumbling submits remain on vanilla rendering.
 - `RentitiesFrustum`: conservative CPU sphere/frustum testing. Invalid
   inputs fail open to avoid incorrectly hiding entities.
 
@@ -53,6 +58,11 @@ A model may be removed from vanilla submission only after its replacement
 batch has been prepared and recorded successfully in the same active render
 pass. Unsupported models, missing pipelines, resource errors or Vulkan errors
 must retain or invoke vanilla rendering.
+
+The live submit bridge is deliberately a per-model draw baseline, not yet the
+original persistent/instanced Rentities batcher. It is disabled by default and
+can be enabled with `rentitiesGpuSubmission` in `config/helium.json` (or the
+Rendering settings screen). It has not yet been visually compared in-game.
 
 The code in this branch is an initial backend foundation, not yet the
 completed end-to-end entity renderer.
