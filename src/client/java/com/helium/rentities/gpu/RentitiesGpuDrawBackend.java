@@ -36,42 +36,29 @@ public final class RentitiesGpuDrawBackend {
     }
 
     /**
-     * Records one ordinary indexed draw through the active Minecraft GPU backend.
-     * This is used by the first Rentities entity-submission slice while the mesh
-     * is still baked at the current animated pose on the CPU.
+     * Routes a captured Rentities mesh through the render type's native draw
+     * implementation. Minecraft's RenderType owns its pipeline, textures,
+     * lightmap/overlay, output attachments and the selected OpenGL/Vulkan pass.
      */
-    public boolean tryDrawIndexed(
-            RenderPass pass,
-            RenderPipeline pipeline,
-            GpuBuffer vertexBuffer,
-            GpuBuffer indexBuffer,
-            IndexType indexType,
-            int indexCount
-    ) {
+    public boolean tryDrawRenderType(Object renderType, com.mojang.blaze3d.vertex.MeshData mesh) {
         if (!healthy) {
             return false;
         }
 
         try {
-            Objects.requireNonNull(pass, "pass");
-            Objects.requireNonNull(pipeline, "pipeline");
-            Objects.requireNonNull(vertexBuffer, "vertexBuffer");
-            Objects.requireNonNull(indexBuffer, "indexBuffer");
-            Objects.requireNonNull(indexType, "indexType");
-
-            if (vertexBuffer.isClosed() || indexBuffer.isClosed()) {
-                throw new IllegalStateException("Rentities draw references a closed GPU buffer");
-            }
-            if (indexCount <= 0) {
-                throw new IllegalArgumentException("Rentities indexed draw must contain indices");
-            }
-
-            pass.setPipeline(pipeline);
-            pass.setVertexBuffer(0, vertexBuffer.slice());
-            pass.setIndexBuffer(indexBuffer, indexType);
-            pass.drawIndexed(indexCount, 1, 0, 0, 0);
+            Objects.requireNonNull(renderType, "renderType");
+            Objects.requireNonNull(mesh, "mesh");
+            java.lang.reflect.Method draw = renderType.getClass().getMethod(
+                    "draw",
+                    com.mojang.blaze3d.vertex.MeshData.class
+            );
+            draw.invoke(renderType, mesh);
             return true;
-        } catch (RuntimeException failure) {
+        } catch (java.lang.reflect.InvocationTargetException failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            disable(cause);
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException failure) {
             disable(failure);
             return false;
         }

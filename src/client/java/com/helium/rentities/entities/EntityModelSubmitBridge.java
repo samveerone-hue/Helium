@@ -2,51 +2,33 @@ package com.helium.rentities.entities;
 
 import com.helium.HeliumClient;
 import com.helium.config.HeliumConfig;
-import com.helium.mixin.render.RenderSetupAccessor;
-import com.helium.mixin.render.RenderTypeAccessor;
 import com.helium.rentities.gpu.RentitiesGpuCapabilities;
 import com.helium.rentities.gpu.RentitiesGpuDrawBackend;
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
-import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.systems.RenderPass;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.systems.ScissorState;
-import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.model.Model;
-import net.minecraft.client.renderer.DynamicUniforms;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.SubmitNodeStorage;
-import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
-import net.minecraft.client.renderer.rendertype.TextureTransform;
-import net.minecraft.client.renderer.rendertype.LayeringTransform;
-import org.joml.Matrix4f;
-import org.joml.Matrix4fStack;
 
-import java.util.Map;
-import java.util.OptionalDouble;
-import java.util.OptionalInt;
-import java.util.function.Consumer;
+import java.lang.reflect.Method;
 
 /**
  * First live Rentities bridge for Minecraft 26.2.
  *
- * It captures the model after vanilla has prepared its current animation pose,
- * then submits the exact generated vertex format through Minecraft's active GPU
- * render pass. That means Vulkan owns the actual draw and resource upload.
+ * The actual 26.2 build no longer exposes the older SubmitNodeStorage.ModelSubmit
+ * and MultiBufferSource types. This bridge therefore treats the queued model
+ * submit as an opaque record and reads its public record accessors reflectively.
  *
- * To retain vanilla output, this first slice is deliberately narrow: solid
- * model submits only; translucent materials, outline-only submits, sprite
- * remapping and block-crumbling overlays remain on the original vanilla path.
+ * A model is captured only after vanilla has prepared its current animation pose.
+ * The resulting mesh is then passed to the original RenderType.draw method, which
+ * preserves the game's pipeline, material textures, uniforms, output attachments
+ * and active Vulkan backend.
  *
- * This is not yet the old persistent/instanced Rentities batcher. It is a
- * per-submit GPU draw baseline which gives the port a safe place to add a
- * shared mesh cache and instance ABI later.
+ * This is intentionally a per-submit baseline, not yet the old persistent/
+ * instanced Rentities batcher. Translucent materials, outline-only submits,
+ * sprite-remapped geometry and crumbling overlays remain on vanilla rendering.
  */
 public final class EntityModelSubmitBridge {
     private static final RentitiesGpuDrawBackend GPU = new RentitiesGpuDrawBackend();
@@ -55,63 +37,65 @@ public final class EntityModelSubmitBridge {
     private EntityModelSubmitBridge() {
     }
 
-    public static boolean tryRender(SubmitNodeStorage.ModelSubmit<?> submit, RenderType renderType) {
+    public static boolean tryRender(Object submit, Object renderTypeObject) {
         HeliumConfig config = HeliumClient.getConfig();
-        if (config == null || !config.modEnabled || !config.rentitiesGpuSubmission) {
+        if (config == null || !config.modEnabled || !config.rentitiesGpuSubmission
+                || submit == null || renderTypeObject == null || !GPU.isHealthy()) {
             return false;
         }
 
-        if (submit == null || renderType == null
-                || submit.sprite() != null
-                || submit.outlineColor() != 0
-                || submit.crumblingOverlay() != null
-                || renderType.hasBlending()
-                || renderType.isOutline()
-                || !GPU.isHealthy()) {
-            return false;
-        }
-
+        MeshData mesh = null;
+        ByteBufferBuilder uploadArena = null;
         try {
-            RentitiesGpuCapabilities capabilities = RentitiesGpuCapabilities.query();
-            if (!capabilities.vulkan()) {
+            if (!RentitiesGpuCapabilities.query().vulkan()) {
                 return false;
             }
 
-            Model<?> model = submit.model();
-            if (model == null) {
+            Object sprite = accessor(submit, "sprite");
+            Object crumblingOverlay = accessor(submit, "crumblingOverlay");
+            int outlineColor = number(accessor(submit, "outlineColor")).intValue();
+            if (sprite != null || crumblingOverlay != null || outlineColor != 0) {
                 return false;
             }
 
-            ByteBufferBuilder uploadArena = new ByteBufferBuilder(64 * 1024);
-            MeshData mesh = null;
-            try {
-                BufferBuilder capture = new BufferBuilder(uploadArena, renderType.mode(), renderType.format());
-                PoseStack poseStack = new PoseStack();
-                poseStack.last().set(submit.pose());
-
-                // Entity and feature model setup happens immediately before the
-                // original model submission in the same place in vanilla's order.
-                model.setupAnim(submit.state());
-                model.renderToBuffer(
-                        poseStack,
-                        capture,
-                        submit.lightCoords(),
-                        submit.overlayCoords(),
-                        submit.tintedColor()
-                );
-
-                mesh = capture.build();
-                if (mesh == null) {
-                    return true;
-                }
-
-                return drawMesh(renderType, mesh);
-            } finally {
-                if (mesh != null) {
-                    mesh.close();
-                }
-                uploadArena.close();
+            if (booleanAccessor(renderTypeObject, "hasBlending")
+                    || booleanAccessor(renderTypeObject, "isOutline")) {
+                return false;
             }
+
+            Object modelObject = accessor(submit, "model");
+            Object state = accessor(submit, "state");
+            Object poseObject = accessor(submit, "pose");
+            if (!(modelObject instanceof Model<?>)) {
+                return false;
+            }
+            if (!(poseObject instanceof PoseStack.Pose pose)) {
+                return false;
+            }
+
+            int lightCoords = number(accessor(submit, "lightCoords")).intValue();
+            int overlayCoords = number(accessor(submit, "overlayCoords")).intValue();
+            int tintedColor = number(accessor(submit, "tintedColor")).intValue();
+
+            RenderType renderType = (RenderType) renderTypeObject;
+            VertexFormat format = renderType.format();
+            VertexFormat.Mode mode = resolveMode(renderType);
+            uploadArena = new ByteBufferBuilder(64 * 1024);
+            BufferBuilder capture = new BufferBuilder(uploadArena, mode, format);
+            PoseStack poseStack = new PoseStack();
+            poseStack.last().set(pose);
+
+            @SuppressWarnings("rawtypes")
+            Model model = (Model) modelObject;
+            model.setupAnim(state);
+            model.renderToBuffer(poseStack, capture, lightCoords, overlayCoords, tintedColor);
+
+            mesh = capture.build();
+            if (mesh == null) {
+                return true;
+            }
+
+            return GPU.tryDrawRenderType(renderTypeObject, mesh);
         } catch (Throwable failure) {
             GPU.disable(failure);
             if (!failureLogged) {
@@ -122,87 +106,49 @@ public final class EntityModelSubmitBridge {
                 );
             }
             return false;
+        } finally {
+            if (mesh != null) {
+                try {
+                    mesh.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (uploadArena != null) {
+                try {
+                    uploadArena.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
-    private static boolean drawMesh(RenderType renderType, MeshData mesh) {
-        RenderSetup setup = ((RenderTypeAccessor) (Object) renderType).helium$getSetup();
-        RenderSetupAccessor setupAccessor = (RenderSetupAccessor) (Object) setup;
-        var pipeline = renderType.pipeline();
-
-        GpuBuffer vertices = pipeline.getVertexFormat().uploadImmediateVertexBuffer(mesh.vertexBuffer());
-        GpuBuffer indices;
-        var indexType = mesh.drawState().indexType();
-        if (mesh.indexBuffer() == null) {
-            RenderSystem.AutoStorageIndexBuffer sequential = RenderSystem.getSequentialBuffer(mesh.drawState().mode());
-            indices = sequential.getBuffer(mesh.drawState().indexCount());
-            indexType = sequential.type();
-        } else {
-            indices = pipeline.getVertexFormat().uploadImmediateIndexBuffer(mesh.indexBuffer());
+    private static VertexFormat.Mode resolveMode(RenderType renderType) throws ReflectiveOperationException {
+        Object pipeline = accessor(renderType, "pipeline");
+        Object mode = accessor(pipeline, "getVertexFormatMode");
+        if (mode instanceof VertexFormat.Mode vertexMode) {
+            return vertexMode;
         }
+        throw new IllegalStateException("Render pipeline did not expose a 26.2 vertex mode");
+    }
 
-        RenderTarget target = renderType.outputTarget().getRenderTarget();
-        GpuTextureView colorTexture = RenderSystem.outputColorTextureOverride != null
-                ? RenderSystem.outputColorTextureOverride
-                : target.getColorTextureView();
-        GpuTextureView depthTexture = target.useDepth
-                ? (RenderSystem.outputDepthTextureOverride != null
-                    ? RenderSystem.outputDepthTextureOverride
-                    : target.getDepthTextureView())
-                : null;
+    private static Object accessor(Object target, String methodName) throws ReflectiveOperationException {
+        Method method = target.getClass().getMethod(methodName);
+        return method.invoke(target);
+    }
 
-        if (colorTexture == null || (target.useDepth && depthTexture == null)) {
-            return false;
+    private static Number number(Object value) {
+        if (value instanceof Number number) {
+            return number;
         }
+        throw new IllegalStateException("Expected numeric model submit field");
+    }
 
-        Matrix4fStack modelViewStack = RenderSystem.getModelViewStack();
-        Consumer<Matrix4fStack> layeringModifier = setupAccessor.helium$getLayeringTransform().getModifier();
-        if (layeringModifier != null) {
-            modelViewStack.pushMatrix();
-            layeringModifier.accept(modelViewStack);
+    private static boolean booleanAccessor(Object target, String methodName) throws ReflectiveOperationException {
+        Object value = accessor(target, methodName);
+        if (value instanceof Boolean flag) {
+            return flag;
         }
-
-        try {
-            Matrix4f textureMatrix = setupAccessor.helium$getTextureTransform().createMatrix();
-            GpuBufferSlice dynamicTransforms = RenderSystem.getDynamicUniforms()
-                    .writeTransform(RenderSystem.getModelViewMatrixCopy(), textureMatrix);
-
-            try (RenderPass pass = RenderSystem.getDevice()
-                    .createCommandEncoder()
-                    .createRenderPass(
-                            () -> "Rentities entity model",
-                            colorTexture,
-                            OptionalInt.empty(),
-                            depthTexture,
-                            OptionalDouble.empty()
-                    )) {
-                RenderSystem.bindDefaultUniforms(pass);
-                pass.setUniform("DynamicTransforms", dynamicTransforms);
-
-                ScissorState scissor = RenderSystem.getScissorStateForRenderTypeDraws();
-                if (scissor.enabled()) {
-                    pass.enableScissor(scissor.x(), scissor.y(), scissor.width(), scissor.height());
-                }
-
-                for (Map.Entry<String, RenderSetup.TextureAndSampler> entry : setup.getTextures().entrySet()) {
-                    RenderSetup.TextureAndSampler texture = entry.getValue();
-                    pass.bindTexture(entry.getKey(), texture.textureView(), texture.sampler());
-                }
-
-                return GPU.tryDrawIndexed(
-                        pass,
-                        pipeline,
-                        vertices,
-                        indices,
-                        indexType,
-                        mesh.drawState().indexCount()
-                );
-            }
-        } finally {
-            if (layeringModifier != null) {
-                modelViewStack.popMatrix();
-            }
-        }
+        throw new IllegalStateException("Expected boolean RenderType accessor");
     }
 
     public static boolean isHealthy() {

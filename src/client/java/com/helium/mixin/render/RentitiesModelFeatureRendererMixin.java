@@ -1,31 +1,26 @@
 package com.helium.mixin.render;
 
 import com.helium.rentities.entities.EntityModelSubmitBridge;
-import com.mojang.blaze3d.vertex.VertexConsumer;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.OutlineBufferSource;
-import net.minecraft.client.renderer.SubmitNodeStorage;
-import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
-import net.minecraft.client.renderer.rendertype.RenderType;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Replaces only the narrow set of solid entity model submits handled by the
- * first Rentities Vulkan bridge. Returning false leaves the original vanilla
- * ModelFeatureRenderer.renderModel implementation untouched.
+ * Replaces only model submits handled by the first Rentities Vulkan bridge.
+ * Opaque/coerced arguments keep this hook compatible with the 26.2 internal
+ * submit-record and buffer-source type changes.
  */
-@Mixin(ModelFeatureRenderer.class)
+@Mixin(targets = "net.minecraft.client.renderer.feature.ModelFeatureRenderer")
 public abstract class RentitiesModelFeatureRendererMixin {
     @Inject(method = "renderModel", at = @At("HEAD"), cancellable = true, require = 0)
     private <S> void helium$renderSupportedModelOnGpu(
-            SubmitNodeStorage.ModelSubmit<S> submit,
-            RenderType renderType,
-            VertexConsumer buffer,
-            OutlineBufferSource outlineBufferSource,
-            MultiBufferSource.BufferSource crumblingBufferSource,
+            @Coerce Object submit,
+            @Coerce Object renderType,
+            @Coerce Object buffer,
+            @Coerce Object outlineBufferSource,
+            @Coerce Object crumblingBufferSource,
             CallbackInfo ci
     ) {
         if (EntityModelSubmitBridge.tryRender(submit, renderType)) {

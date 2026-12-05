@@ -18,9 +18,9 @@ a second Vulkan instance/device.
   through the active Minecraft render pass, with a vanilla fallback contract.
 - `EntityModelSubmitBridge`: opt-in Vulkan submission hook in 26.2's
   `ModelFeatureRenderer`. It captures the already animated model vertices and
-  draws them with the original render pipeline, texture bindings, lightmap,
-  overlay and transform uniforms. Translucent, outlined, sprite-wrapped and
-  crumbling submits remain on vanilla rendering.
+  hands the mesh to Minecraft's original `RenderType.draw` implementation,
+  preserving the full native pipeline/material setup and selected Vulkan backend.
+  Translucent, outlined, sprite-wrapped and crumbling submits remain vanilla.
 - `RentitiesFrustum`: conservative CPU sphere/frustum testing. Invalid
   inputs fail open to avoid incorrectly hiding entities.
 
