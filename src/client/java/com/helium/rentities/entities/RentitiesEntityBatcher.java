@@ -211,12 +211,11 @@ public final class RentitiesEntityBatcher {
             drawGroup(group);
             return true;
         } catch (Throwable failure) {
-            // This is a runtime submission failure after the group was prepared.
-            // Permanently stop replacing models so subsequent frames are vanilla.
-            // The current already-suppressed group cannot safely be replayed into
-            // Minecraft's consumed StagedVertexBuffer; fail closed from next frame.
-            disableBackend("GPU entity draw failed; future groups will use vanilla", failure);
-            return true;
+            // Vanilla's StagedVertexBuffer was intentionally retained during
+            // preparation. Returning false lets executeGroup continue normally
+            // and draw that exact same-frame fallback group.
+            disableBackend("GPU entity draw failed; replaying vanilla staged group", failure);
+            return false;
         }
     }
 
