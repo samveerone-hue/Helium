@@ -182,6 +182,11 @@ public final class RentitiesEntityBatcher {
         }
     }
 
+    /** Resets indices/queues at the start of each vanilla feature-preparation frame. */
+    public static void beginFrame() {
+        PENDING_GROUPS.clear();
+    }
+
     /** Called from RenderTypeFeatureRenderer.executeGroup at the matching index. */
     public static boolean executeGroup(int groupIndex) {
         PreparedGroup group = PENDING_GROUPS.remove(groupIndex);
