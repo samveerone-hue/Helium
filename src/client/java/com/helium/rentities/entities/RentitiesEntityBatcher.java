@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.Set;
 
 /**
  * 26.2 Rentities mesh/instance path.
@@ -72,6 +73,7 @@ public final class RentitiesEntityBatcher {
             .build();
 
     private static final IdentityHashMap<RenderPipeline, RenderPipeline> PIPELINES = new IdentityHashMap<>();
+    private static final Set<RenderPipeline> FAILED_PIPELINES = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private static final IdentityHashMap<ModelPart, Topology> TOPOLOGIES = new IdentityHashMap<>();
     private static final LinkedHashMap<StructuralKey, Mesh> MESHES = new LinkedHashMap<>(32, 0.75f, true);
     private static final Map<Integer, PreparedGroup> PENDING_GROUPS = new LinkedHashMap<>();
@@ -265,6 +267,9 @@ public final class RentitiesEntityBatcher {
         if (existing != null) {
             return existing;
         }
+        if (FAILED_PIPELINES.contains(source)) {
+            return null;
+        }
 
         try {
             RenderPipeline.Builder builder = RenderPipeline.builder(RenderPipelines.MATRICES_FOG_LIGHT_DIR_SNIPPET)
@@ -290,11 +295,13 @@ public final class RentitiesEntityBatcher {
             RenderPipeline pipeline = RenderPipelines.register(builder.build());
             CompiledRenderPipeline compiled = RenderSystem.getDevice().precompilePipeline(pipeline);
             if (compiled == null || !compiled.isValid()) {
+                FAILED_PIPELINES.add(source);
                 return null;
             }
             PIPELINES.put(source, pipeline);
             return pipeline;
         } catch (Throwable failure) {
+            FAILED_PIPELINES.add(source);
             logFailure("Could not compile the Rentities entity render pipeline; vanilla will render it", failure);
             return null;
         }
@@ -361,21 +368,29 @@ public final class RentitiesEntityBatcher {
             indices.flip();
 
             var device = RenderSystem.getDevice();
-            GpuBuffer vertexBuffer = device.createBuffer(
-                    () -> "Helium Rentities mesh vertices",
-                    GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
-                    vertices);
-            GpuBuffer indexBuffer = device.createBuffer(
-                    () -> "Helium Rentities mesh indices",
-                    GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST,
-                    indices);
+            GpuBuffer vertexBuffer = null;
+            GpuBuffer indexBuffer = null;
+            try {
+                vertexBuffer = device.createBuffer(
+                        () -> "Helium Rentities mesh vertices",
+                        GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
+                        vertices);
+                indexBuffer = device.createBuffer(
+                        () -> "Helium Rentities mesh indices",
+                        GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST,
+                        indices);
 
-            Mesh mesh = new Mesh(topology.key, vertexBuffer, indexBuffer,
-                    cpu.indexData.length, cpu.vertexData.length * Float.BYTES + cpu.indexData.length * Integer.BYTES);
-            MESHES.put(topology.key, mesh);
-            cachedMeshBytes += mesh.byteSize;
-            trimMeshCache();
-            return mesh;
+                Mesh mesh = new Mesh(topology.key, vertexBuffer, indexBuffer,
+                        cpu.indexData.length, cpu.vertexData.length * Float.BYTES + cpu.indexData.length * Integer.BYTES);
+                MESHES.put(topology.key, mesh);
+                cachedMeshBytes += mesh.byteSize;
+                trimMeshCache();
+                return mesh;
+            } catch (Throwable failure) {
+                if (vertexBuffer != null && !vertexBuffer.isClosed()) vertexBuffer.close();
+                if (indexBuffer != null && !indexBuffer.isClosed()) indexBuffer.close();
+                throw failure;
+            }
         } finally {
             MemoryUtil.memFree(vertices);
             MemoryUtil.memFree(indices);
@@ -398,34 +413,33 @@ public final class RentitiesEntityBatcher {
             throw new IllegalStateException("Rentities GPU buffers unavailable at draw time");
         }
 
-        // Preserve first-use draw order, while combining instances that share
-        // exactly the same immutable mesh. Only opaque/cutout non-sorted passes
-        // are eligible for this consolidation.
-        LinkedHashMap<Mesh, List<QueuedModel>> batches = new LinkedHashMap<>();
-        for (QueuedModel model : group.models) {
-            batches.computeIfAbsent(model.mesh, ignored -> new ArrayList<>()).add(model);
-        }
-
+        // Merge adjacent identical meshes only. This keeps the submit order
+        // exactly as vanilla supplied it, including when the caller marks the
+        // feature group as strictly ordered.
         boneStaging.clear();
         instanceStaging.clear();
-        List<DrawBatch> drawBatches = new ArrayList<>(batches.size());
+        List<DrawBatch> drawBatches = new ArrayList<>();
         int instanceBase = 0;
         int boneCount = 0;
 
-        for (Map.Entry<Mesh, List<QueuedModel>> entry : batches.entrySet()) {
-            int firstInstance = instanceBase;
-            for (QueuedModel model : entry.getValue()) {
-                int modelBones = model.bones.matrices.length / BONE_FLOATS;
-                if (boneCount + modelBones > MAX_BONES || instanceBase >= MAX_INSTANCES) {
-                    throw new IllegalStateException("Rentities per-frame instance or bone capacity exceeded");
-                }
-
-                writeBones(boneStaging, model.bones);
-                writeInstance(instanceStaging, model, boneCount);
-                boneCount += modelBones;
-                instanceBase++;
+        for (QueuedModel model : group.models) {
+            int modelBones = model.bones.matrices.length / BONE_FLOATS;
+            if (boneCount + modelBones > MAX_BONES || instanceBase >= MAX_INSTANCES) {
+                throw new IllegalStateException("Rentities per-frame instance or bone capacity exceeded");
             }
-            drawBatches.add(new DrawBatch(entry.getKey(), firstInstance, entry.getValue().size()));
+
+            writeBones(boneStaging, model.bones);
+            writeInstance(instanceStaging, model, boneCount);
+            boneCount += modelBones;
+
+            if (!drawBatches.isEmpty()
+                    && drawBatches.get(drawBatches.size() - 1).mesh == model.mesh) {
+                DrawBatch previous = drawBatches.remove(drawBatches.size() - 1);
+                drawBatches.add(new DrawBatch(previous.mesh, previous.firstInstance, previous.instanceCount + 1));
+            } else {
+                drawBatches.add(new DrawBatch(model.mesh, instanceBase, 1));
+            }
+            instanceBase++;
         }
 
         int boneBytes = boneStaging.position();
