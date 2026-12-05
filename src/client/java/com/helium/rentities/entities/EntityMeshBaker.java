@@ -50,6 +50,29 @@ public class EntityMeshBaker {
     private int currentBakingTypeIdx = -1;
 
     private final EntityMeshGpuHandle gpuMesh = new EntityMeshGpuHandle();
+    private boolean managedGpuApiMode;
+
+    /** Use Minecraft-managed GPU buffers instead of allocating OpenGL VAO/VBO/SSBO objects. */
+    public void setManagedGpuApiMode(boolean enabled) {
+        this.managedGpuApiMode = enabled;
+    }
+
+    public record CpuMeshSnapshot(float[] vertices, int[] indices) {}
+
+    public synchronized Map<EntityType<?>, CpuMeshSnapshot> getCpuMeshSnapshots() {
+        Map<EntityType<?>, CpuMeshSnapshot> result = new LinkedHashMap<>();
+        for (Map.Entry<EntityType<?>, CpuMesh> entry : cpuMeshes.entrySet()) {
+            CpuMesh mesh = entry.getValue();
+            result.put(entry.getKey(), new CpuMeshSnapshot(
+                    Arrays.copyOf(mesh.vertices(), mesh.vertices().length),
+                    Arrays.copyOf(mesh.indices(), mesh.indices().length)));
+        }
+        return result;
+    }
+
+    public synchronized float[] getBonePivotSnapshot() {
+        return Arrays.copyOf(bonePivotData, bonePivotData.length);
+    }
 
     public static class MeshInfo {
         public final int vertexOffset; // byte offset in VBO
@@ -285,8 +308,10 @@ public class EntityMeshBaker {
                 indexCount += rebasedIndices.length;
             }
 
-            uploadToGPU(allVertices, allIndices, vertexCount, indexCount);
-            uploadPivotSSBO();
+            if (!managedGpuApiMode) {
+                uploadToGPU(allVertices, allIndices, vertexCount, indexCount);
+                uploadPivotSSBO();
+            }
             bootstrapTextures(dispatcher, rendererMap);
             pendingTextureSave = true;
             currentBakingTypeIdx = -1;
@@ -939,7 +964,7 @@ public class EntityMeshBaker {
             retryAfterNanos.remove(type);
 
             rebuildGpuBuffersFromCpuMeshes();
-            uploadPivotSSBO();
+            if (!managedGpuApiMode) uploadPivotSSBO();
             bootstrapTextures(dispatcher, rendererMap);
             saveCurrentMeshesToCacheAsync();
             return MeshStatus.READY;
@@ -983,8 +1008,10 @@ public class EntityMeshBaker {
             vertexCount += mesh.vertices().length / 9;
             indexCount += rebased.length;
         }
-        uploadToGPU(vertices, indices, vertexCount, indexCount);
-        if (pivotSSBOId != 0) uploadPivotSSBO();
+        if (!managedGpuApiMode) {
+            uploadToGPU(vertices, indices, vertexCount, indexCount);
+            if (pivotSSBOId != 0) uploadPivotSSBO();
+        }
     }
 
     private synchronized Map<EntityType<?>, CpuMesh> snapshotCpuMeshes() {
@@ -1288,7 +1315,7 @@ public class EntityMeshBaker {
             // Rebuild global VBO/EBO offsets from the actual LinkedHashMap upload order.
             // Never trust historical byte offsets for live MeshInfo.
             rebuildGpuBuffersFromCpuMeshes();
-            uploadPivotSSBO();
+            if (!managedGpuApiMode) uploadPivotSSBO();
             bakeState = BakeState.READY;
             HeliumClient.LOGGER.info("[EntityCache] Loaded {} entity types from cache", meshInfoMap.size());
             return true;
