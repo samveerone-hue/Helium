@@ -76,7 +76,7 @@ public final class EntityModelSubmitBridge {
             PoseStack poseStack = new PoseStack();
             poseStack.last().set(pose);
 
-            model.setupAnim(state);
+            ((Model) model).setupAnim(state);
             model.renderToBuffer(poseStack, capture, lightCoords, overlayCoords, tintedColor);
 
             mesh = capture.build();
