@@ -1,5 +1,3 @@
-    private static final AtomicLong cumulativeAllocatedBytes = new AtomicLong(0);
-    public static long getCumulativeAllocatedBytes() { return cumulativeAllocatedBytes.get(); }
 package com.helium.memory;
 
 import com.helium.HeliumClient;
@@ -176,7 +174,7 @@ public final class NativeMemoryManager {
     }
 
     public static long getTotalAllocatedBytes() { cleanupStaleAllocations(); return totalAllocatedBytes.get(); }
-        public static long getCumulativeAllocatedBytes() { return cumulativeAllocatedBytes.get(); }
+    public static long getCumulativeAllocatedBytes() { return cumulativeAllocatedBytes.get(); }
     public static long getTotalPooledBytes() { return totalPooledBytes.get(); }
     public static long getActiveBytes() { cleanupStaleAllocations(); return totalAllocatedBytes.get() - totalPooledBytes.get(); }
     public static long getMaxMemoryBytes() { return maxMemoryBytes; }
