@@ -534,12 +534,7 @@ public final class RentitiesEntityBatcher {
     public static void clearCaches() {
         PENDING_GROUPS.clear();
         STRICTLY_ORDERED_GROUPS.clear();
-        for (Mesh mesh : MESHES.values()) {
-            mesh.close();
-        }
-        MESHES.clear();
-        TOPOLOGIES.clear();
-        cachedMeshBytes = 0L;
+        releaseMeshCache();
         resourceGeneration++;
         closeStreamingBuffers();
         backendHealthy = true;
@@ -552,11 +547,17 @@ public final class RentitiesEntityBatcher {
 
     private static void closeStreamingBuffers() {
         if (boneBuffer != null) {
-            boneBuffer.close();
+            try {
+                if (!boneBuffer.isClosed()) boneBuffer.close();
+            } catch (Throwable ignored) {
+            }
             boneBuffer = null;
         }
         if (instanceBuffer != null) {
-            instanceBuffer.close();
+            try {
+                if (!instanceBuffer.isClosed()) instanceBuffer.close();
+            } catch (Throwable ignored) {
+            }
             instanceBuffer = null;
         }
         if (boneStaging != null) {
@@ -572,8 +573,22 @@ public final class RentitiesEntityBatcher {
     private static void disableBackend(String message, Throwable failure) {
         backendHealthy = false;
         PENDING_GROUPS.clear();
+        STRICTLY_ORDERED_GROUPS.clear();
+        releaseMeshCache();
         closeStreamingBuffers();
         logFailure(message, failure);
+    }
+
+    private static void releaseMeshCache() {
+        for (Mesh mesh : MESHES.values()) {
+            try {
+                mesh.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        MESHES.clear();
+        TOPOLOGIES.clear();
+        cachedMeshBytes = 0L;
     }
 
     private static void logFailure(String message, Throwable failure) {
