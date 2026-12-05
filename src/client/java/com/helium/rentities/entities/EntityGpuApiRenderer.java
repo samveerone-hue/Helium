@@ -67,6 +67,9 @@ public final class EntityGpuApiRenderer implements AutoCloseable {
     private boolean healthy = true;
     private boolean loggedFailure;
 
+    private record DrawGroup(EntityType<?> type, int firstInstance, int instanceCount,
+                             EntityMeshBaker.MeshInfo mesh, AbstractTexture texture) {}
+
     public boolean isHealthy() {
         return healthy && pipeline != null && vertexBuffer != null && indexBuffer != null
                 && pivotBuffer != null && instanceRing != null && paramsRing != null;
@@ -267,32 +270,39 @@ public final class EntityGpuApiRenderer implements AutoCloseable {
                 }
             }
 
-            int groupCount = 0;
+            java.util.List<DrawGroup> groups = new java.util.ArrayList<>();
             for (int i = 0; i < count;) {
                 EntityType<?> type = sortedTypes[i];
                 int end = i + 1;
                 while (end < count && sortedTypes[end] == type) end++;
-                if (type != null && meshes.containsKey(type)) groupCount++;
+                EntityMeshBaker.MeshInfo mesh = meshes.get(type);
+                AbstractTexture texture = resolveTexture(type, textureLocations);
+                if (mesh != null && texture != null && texture.getGlTextureView() != null
+                        && texture.getSampler() != null) {
+                    groups.add(new DrawGroup(type, i, end - i, mesh, texture));
+                } else {
+                    throw new IllegalStateException("A queued Rentities entity lost its mesh or texture before drawing: " + type);
+                }
                 i = end;
             }
-            if (groupCount <= 0 || groupCount > MAX_DRAW_GROUPS) return false;
+            if (groups.isEmpty() || groups.size() > MAX_DRAW_GROUPS) return false;
 
+            float[] matrix = new float[16];
+            viewProjection.get(matrix);
             try (GpuBuffer.MappedView mapped = encoder.mapBuffer(params, false, true)) {
                 ByteBuffer data = mapped.data().order(ByteOrder.nativeOrder());
-                for (int i = 0; i < groupCount; i++) {
-                    int offset = i * PARAM_STRIDE;
-                    data.position(offset);
-                    for (int component = 0; component < 16; component++) {
-                        data.putFloat(viewProjection.get(component));
-                    }
+                for (int groupIndex = 0; groupIndex < groups.size(); groupIndex++) {
+                    DrawGroup group = groups.get(groupIndex);
+                    data.position(groupIndex * PARAM_STRIDE);
+                    for (float component : matrix) data.putFloat(component);
                     data.putFloat(gameTime());
-                    data.putFloat(0.0f); // patched with this group's first instance below
-                    data.putFloat(0.0f); // animation LOD remains disabled in the 1.21.11 baseline
-                    data.putFloat(0.0f); // slime overlay off for the opaque body pass
-                    data.putFloat(0.0f); // medium animation distance
-                    data.putFloat(0.0f); // far animation distance
-                    data.putFloat(1.0f); // medium animation scale
-                    data.putFloat(0.0f); // slime overlay
+                    data.putFloat(group.firstInstance());
+                    data.putFloat(0.0f); // indirect draw disabled in the 1.21.11 managed path
+                    data.putFloat(0.0f); // animation LOD disabled until it is parity-tested
+                    data.putFloat(0.0f); // medium LOD distance
+                    data.putFloat(0.0f); // far LOD distance
+                    data.putFloat(1.0f); // medium LOD scale
+                    data.putFloat(0.0f); // slime overlay off for the standard opaque body pass
                     data.putFloat(0.0f);
                     data.putFloat(0.0f);
                     data.putFloat(0.0f);
@@ -320,24 +330,13 @@ public final class EntityGpuApiRenderer implements AutoCloseable {
                 pass.setUniform(PIVOT_UNIFORM, pivotSlice);
                 if (lightmap != null) pass.bindTexture("LightmapSampler", lightmap, lightSampler);
 
-                int groupIndex = 0;
-                for (int i = 0; i < count;) {
-                    EntityType<?> type = sortedTypes[i];
-                    int end = i + 1;
-                    while (end < count && sortedTypes[end] == type) end++;
-                    EntityMeshBaker.MeshInfo mesh = meshes.get(type);
-                    AbstractTexture texture = resolveTexture(type, textureLocations);
-                    if (mesh != null && texture != null && texture.getGlTextureView() != null
-                            && texture.getSampler() != null) {
-                        long offset = (long) groupIndex * PARAM_STRIDE;
-                        GpuBufferSlice uniforms = params.slice(offset, PARAM_SIZE);
-                        writeBaseInstance(uniforms, i);
-                        pass.setUniform(PARAM_UNIFORM, uniforms);
-                        pass.bindTexture("Sampler0", texture.getGlTextureView(), texture.getSampler());
-                        pass.drawIndexed(mesh.indexOffset / Integer.BYTES, 0, mesh.indexCount, end - i);
-                        groupIndex++;
-                    }
-                    i = end;
+                for (int groupIndex = 0; groupIndex < groups.size(); groupIndex++) {
+                    DrawGroup group = groups.get(groupIndex);
+                    GpuBufferSlice uniforms = params.slice((long) groupIndex * PARAM_STRIDE, PARAM_SIZE);
+                    pass.setUniform(PARAM_UNIFORM, uniforms);
+                    pass.bindTexture("Sampler0", group.texture().getGlTextureView(), group.texture().getSampler());
+                    pass.drawIndexed(group.mesh().indexOffset / Integer.BYTES, 0,
+                            group.mesh().indexCount, group.instanceCount());
                 }
             }
             return true;
@@ -347,12 +346,6 @@ public final class EntityGpuApiRenderer implements AutoCloseable {
         }
     }
 
-    private static void writeBaseInstance(GpuBufferSlice slice, int baseInstance) {
-        // Each draw gets an aligned slice; its base offset is stored in the second
-        // vec4 of EntityParams. The ring contents are mapped before the pass is opened.
-        // The value is patched by re-mapping the same ring buffer through the active device.
-        // This helper is intentionally a no-op; see the overload below for the mapped writer.
-    }
 
     private static float gameTime() {
         MinecraftClient client = MinecraftClient.getInstance();
