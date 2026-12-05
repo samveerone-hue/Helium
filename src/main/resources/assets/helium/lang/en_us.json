@@ -295,5 +295,7 @@
   "helium.option.gpu_compute_grid_size": "Compute Grid Size",
   "helium.option.gpu_compute_grid_size.tooltip": "3D voxel window used for GPU AI workloads. Larger windows cover more space but cost more memory and compute.",
   "helium.option.gpu_compute_refresh_ticks": "Compute Refresh Interval",
-  "helium.option.gpu_compute_refresh_ticks.tooltip": "How long GPU AI results may be reused before Helium asks for a fresh result."
+  "helium.option.gpu_compute_refresh_ticks.tooltip": "How long GPU AI results may be reused before Helium asks for a fresh result.",
+  "helium.option.rentities_vulkan_submission": "Experimental Vulkan entity submission",
+  "helium.option.rentities_vulkan_submission.tooltip": "Draws supported solid entity models through Minecraft's Vulkan render pass. Unsupported effects stay on vanilla rendering. Requires restart; experimental and disabled by default."
 }

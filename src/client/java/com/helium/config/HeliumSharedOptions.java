@@ -102,6 +102,8 @@ public final class HeliumSharedOptions {
 
         groups.add(new OptGroup("helium.group.render_pipeline", List.of(
                 new BoolOpt("helium.option.animation_throttling", true, () -> c.animationThrottling, v -> { c.animationThrottling = v; renderingdirty = true; }, IMPACT_LOW),
+                new BoolOpt("helium.option.rentities_vulkan_submission", false, () -> c.rentitiesGpuSubmission, v -> { c.rentitiesGpuSubmission = v; renderingdirty = true; }, IMPACT_HIGH,
+                        () -> RenderBackend.isVulkan()),
                 new BoolOpt("helium.option.fast_math", true, () -> c.fastMath, v -> { c.fastMath = v; renderingdirty = true; }, IMPACT_LOW),
                 new BoolOpt("helium.option.gl_state_cache", false, () -> c.glStateCache, v -> { c.glStateCache = v; renderingdirty = true; }, IMPACT_VARIES,
                         () -> !HeliumClient.isAndroid() && !RenderBackend.isVulkan()),

@@ -35,6 +35,8 @@ public class HeliumConfig {
     public boolean particlePriority = true;
     public boolean particleBatching = true;
     public boolean animationThrottling = true;
+    /** Experimental Vulkan entity submission; disabled until the user opts in. */
+    public boolean rentitiesGpuSubmission = false;
 
     public boolean smoothScrolling = true;
 
@@ -176,7 +178,7 @@ public class HeliumConfig {
                 particleCulling + "," + particleCullDistance + "," +
                 particleLimiting + "," + maxParticles + "," +
                 particlePriority + "," + particleBatching + "," +
-                animationThrottling + "," + fastMath + "," +
+                animationThrottling + "," + rentitiesGpuSubmission + "," + fastMath + "," +
                 glStateCache + "," + fastAnimations + "," +
                 cachedEnumValues + "," + modelCache + "," + modelCacheMaxMb + "," +
                 leafCullingMode + "," + leafCullingDepth + "," +
@@ -248,6 +250,7 @@ public class HeliumConfig {
         this.particlePriority = other.particlePriority;
         this.particleBatching = other.particleBatching;
         this.animationThrottling = other.animationThrottling;
+        this.rentitiesGpuSubmission = other.rentitiesGpuSubmission;
         this.fastServerPing = other.fastServerPing;
         this.preserveScrollOnRefresh = other.preserveScrollOnRefresh;
         this.directConnectPreview = other.directConnectPreview;

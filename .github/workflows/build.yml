@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - 26.2
+      - feature/rentities-vulkan
 
 jobs:
   build:
@@ -42,7 +43,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: helium-${{ github.ref_name }}-ci-log
+          name: helium-ci-log
           path: build-ci.log
           retention-days: 7
 
@@ -50,6 +51,6 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: helium-${{ github.ref_name }}-build
+          name: helium-build
           path: build/libs/*.jar
           retention-days: 7

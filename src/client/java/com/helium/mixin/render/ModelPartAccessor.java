@@ -1,0 +1,18 @@
+package com.helium.mixin.render;
+
+import net.minecraft.client.model.geom.ModelPart;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+import java.util.List;
+import java.util.Map;
+
+/** Read-only access to vanilla's immutable ModelPart geometry and hierarchy. */
+@Mixin(ModelPart.class)
+public interface ModelPartAccessor {
+    @Accessor("cubes")
+    List<ModelPart.Cube> helium$cubes();
+
+    @Accessor("children")
+    Map<String, ModelPart> helium$children();
+}
